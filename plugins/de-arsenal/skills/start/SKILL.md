@@ -1,6 +1,6 @@
 ---
 name: start
-description: Turn a request about data into a working pipeline whose YAML specs both the person and the agent can edit. Use whenever someone describes data they have (CSV or Excel files, an API, a database) and what they want from it (collected, cleaned, combined, loaded somewhere, kept up to date) in ordinary words, with or without an existing DE Arsenal project. Also "merge the Excel files in this folder and drop duplicates", "combine these CSVs into one table", "clean up this file and load it into a database", "pull this API every morning", "run the sample CSV project twice", "샘플 CSV 프로젝트를 두 번 실행해 줘", "where do I begin", "데이터 파이프라인 만들어줘", "이 파일들 정리해서 DB에 넣어줘", "매일 자동으로 받아오게 해줘", "이 폴더 엑셀들 하나로 합쳐줘", and when the person has edited a spec by hand ("YAML 고쳤는데 봐줘", "이 설정 바꿔도 돼?").
+description: Turn a request about data into a working pipeline whose YAML specs both the person and the agent can edit. Use when someone asks, in ordinary words, for data they have (CSV or Excel files, an API, a database) to be collected, cleaned, combined, loaded somewhere or kept up to date, with or without an existing DE Arsenal project. Also "merge the Excel files in this folder and drop duplicates", "combine these CSVs into one table", "clean up this file and load it into a database", "pull this API every morning", "run the sample CSV project twice", "샘플 CSV 프로젝트를 두 번 실행해 줘", "where do I begin", "데이터 파이프라인 만들어줘", "이 파일들 정리해서 DB에 넣어줘", "매일 자동으로 받아오게 해줘", "이 폴더 엑셀들 하나로 합쳐줘", and when the person has edited a spec by hand ("YAML 고쳤는데 봐줘", "이 설정 바꿔도 돼?").
 ---
 
 # Start: from words to a working pipeline
@@ -12,8 +12,8 @@ key is before getting a result, and nobody is locked out of the files either.
 
 If the user asks where to start, offer a sample run, cleanup of their own
 files, or a recurring import. Skip this choice when the task is clear.
-For a sample, check `arsenal --version` first. If missing, show
-`uv tool install de-arsenal` and wait for the user to install it.
+For a sample, check `arsenal --version` first. If it is missing, ask the
+person to install DE Arsenal, as its install instructions describe, and wait.
 Run `arsenal init csv-cleanup --dest <new-directory>` in a fresh location.
 Inside it, run `arsenal check`, then `arsenal run` twice. Compare the clean
 table after each run with `arsenal query "SELECT id, zip FROM './data/clean/*.parquet' ORDER BY id"`.
@@ -108,9 +108,6 @@ review, or from another tool. Work as a colleague would on a shared file.
 
 - Write it to be read: a comment in the person's language on any setting whose
   reason is not obvious (why this encoding, why this key, why `split`).
-- First line of each file, so their editor completes and checks fields:
-  `# yaml-language-server: $schema=https://raw.githubusercontent.com/KooEric/de-arsenal/main/schemas/pipeline.json`
-  (`transform.json` for transforms).
 - One pipeline or transform per file, named for what it holds
   (`collect-orders.yaml`, `clean-orders.yaml`).
 
@@ -159,8 +156,9 @@ team, propose changes on a branch rather than editing what is scheduled.
 ## Building it
 
 Check for the CLI with `arsenal --version`. If it is missing, ask the person to
-install it from the [install table](https://github.com/Meerkatia/de-arsenal#install) (Python 3.11+), with an extra only when the
-destination needs one: `postgres`, `redshift`, `iceberg`. Do not install it yourself.
+install it as DE Arsenal's install instructions describe (Python 3.11+), with
+Postgres, Redshift or Iceberg support only when the destination needs it. Do not
+install it yourself.
 
 Scaffold from the closest recipe, or write the three files directly:
 
@@ -214,7 +212,7 @@ check is that the output counts are the same as after the first run.
   table, never straight into a table other people read. Point it at the real
   destination only after the numbers reconcile.
 - **Credentials.** Environment variables only, named in the YAML (`dsn_env`,
-  `token_env`, `${VAR}`). Ask the person to set them; never ask them to paste a
+  `token_env`). Ask the person to set them; never ask them to paste a
   secret into the chat or a file. A key written into a `url` ends up in the
   state file and logs. Use a database account that can write only the target
   tables, and a read-only one for sources.

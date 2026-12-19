@@ -45,7 +45,9 @@ installed version with `arsenal --version` (first line: `de-arsenal <version>`;
 a build without that option exits 2, so fall back to
 `uv tool list | grep de-arsenal`). If it is missing or older, ask the person to
 install or upgrade it from the [install table](https://github.com/Meerkatia/de-arsenal#install). In a hosted chat,
-use uploaded files available to that session. If execution is unavailable,
+use uploaded files available to that session; without the CLI, profile a
+delimited file with `scripts/profile_file.py` beside this file (same arguments
+as `pugio profile`). If execution is unavailable,
 deliver the project files and the exact local verification command, and identify
 which checks still need to run. For recurring jobs use the user's persistent
 machine, with the inputs, outputs and checkpoint directory retained between runs.

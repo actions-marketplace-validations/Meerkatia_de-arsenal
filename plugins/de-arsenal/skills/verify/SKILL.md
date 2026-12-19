@@ -1,6 +1,6 @@
 ---
 name: verify
-description: After changing a SQL model or query, run the old and new versions inside the warehouse with Libra and report how the result data changed (rows, duplicate keys, changed values per column, schema). Use whenever you edit SQL that feeds a table, and for "이 SQL 바꾸면 데이터가 어떻게 달라져?", "AI가 고친 쿼리 검증해 줘", "이 PR이 결과를 바꾸는지 확인해 줘", "check this SQL change against the data".
+description: After changing a SQL model or query, run the old and new versions inside the warehouse with Libra and report how the result data changed (rows, duplicate keys, changed values per column, schema). Use when someone asks whether a SQL change alters the data, and for "이 SQL 바꾸면 데이터가 어떻게 달라져?", "AI가 고친 쿼리 검증해 줘", "이 PR이 결과를 바꾸는지 확인해 줘", "check this SQL change against the data".
 ---
 
 # Verify
@@ -9,8 +9,9 @@ Libra runs the SQL before and after a change inside the warehouse and returns on
 aggregates: row counts, empty and duplicate keys, keys on one side only, how many values
 changed per column, numeric totals, and schema changes. No row leaves the warehouse.
 
-Libra is a separate package. If `libra` is not on PATH, ask the person to install it
-from the [install table](https://github.com/Meerkatia/de-arsenal#install); Databricks and Snowflake need the matching extra, DuckDB none.
+Libra is a separate part of DE Arsenal. If `libra` is missing, ask the person to add
+it as DE Arsenal's install instructions describe; Databricks and Snowflake need their
+own support added, DuckDB none.
 
 ## 1. Run it after every SQL edit
 
@@ -25,12 +26,11 @@ Local DuckDB: add `--database warehouse.duckdb` (opened read-only).
 
 - Pick `--key` from the model's grain: the column(s) that should identify one row. Ask
   the person when the grain is unclear; without a key only per-side profiles compare.
-- dbt models: run `dbt compile` and pass the compiled SQL from `target/compiled/`;
+- dbt models: pass the compiled SQL (dbt's compile output under `target/compiled/`);
   Libra refuses template tags.
 - Large tables: add `--where "event_date >= '2026-11-01'"` to limit the scan.
-- Credentials come from environment variables (`DATABRICKS_SERVER_HOSTNAME`,
-  `DATABRICKS_HTTP_PATH`, `DATABRICKS_TOKEN`, or `SNOWFLAKE_*`). Never put them in a
-  file or a command line.
+- The warehouse sign-in comes from environment variables that the person sets, as
+  Libra's documentation lists. Never put it in a file or a command line.
 
 ## 2. Read the result
 
@@ -62,9 +62,7 @@ explanation in `--notes notes.txt`, never in place of the numbers.
 For CI or a repeatable check, add conditions; exit 1 means one held:
 
 ```bash
-libra diff models/orders.sql --git origin/main --key order_id \
-  --fail-on 'dup_keys>0' --fail-on 'only_before>0' --fail-on 'contract_broken>0' \
-  --format markdown
+libra diff models/orders.sql --git origin/main --key order_id --fail-on 'dup_keys>0' --fail-on 'only_before>0' --fail-on 'contract_broken>0' --format markdown
 ```
 
 Exit 2 is a tool error (unparseable SQL, a missing key column, a warehouse error).

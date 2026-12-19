@@ -24,7 +24,7 @@ cannot.
 
 ## 1. Write the stream spec
 
-Start from the field reference [stream-schema.md](https://github.com/Meerkatia/de-arsenal/blob/main/docs/reference/stream-schema.md) and this
+Start from the stream spec reference in DE Arsenal's documentation and this
 shape (a REST feed into Parquet):
 
 ```yaml
@@ -32,8 +32,7 @@ name: orders
 state_dir: .arsenal/hasta
 source:
   type: rest_poll
-  url: https://api.example.com/orders
-  headers: { Authorization: "Bearer ${ORDERS_TOKEN}" }
+  url: <the feed's address>
   limit_param: limit
   record_path: data
   cursor:
@@ -56,8 +55,9 @@ sink:
 ```
 
 Fill `url`, the cursor paths and `event_id_path` from one real response: fetch
-it once and show the person where each value came from. Tokens go in
-`${ENV_VAR}`; ask the person to set the variable, never to paste the token.
+it once and show the person where each value came from. A token is read
+from an environment variable that the person sets and the spec names; never
+ask them to paste the token.
 
 If the API answers `next: null` when it is caught up rather than finished, set
 `cursor.on_null: last_event_id`. Without it, a null cursor ends the stream for good.

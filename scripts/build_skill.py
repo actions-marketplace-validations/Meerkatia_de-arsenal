@@ -2,7 +2,7 @@
 
 Sources (edited by hand):
   plugins/de-arsenal/skills/<guide>/SKILL.md   guide bodies, read as-is by the Claude Code plugin
-  plugins/de-arsenal/portable/SKILL.md         entry point: which guide to read when
+  scripts/portable/SKILL.md                    entry point: which guide to read when
   scripts/guides.toml                          guide -> stage -> packages -> Cursor globs
                                                kept out of the plugin: Markdown and JSON only
 
@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_REL = Path("plugins/de-arsenal")
 SKILL_NAME = "de-arsenal"
 SKILL_DIR = f".agents/skills/{SKILL_NAME}"
+ENTRY_REL = Path("scripts/portable/SKILL.md")  # kept out of the directory plugin
 PORTABLE_REL = Path("skills") / SKILL_NAME  # committed copy of the skill, installable by URL
 MAX_GUIDE_LINES = 250  # ~4k tokens: entry + two guides + work fit a 32k local model
 MAX_ENTRY_LINES = 100
@@ -135,7 +136,7 @@ def load_sources(root: Path = ROOT) -> Sources:
                 body=body,
             )
         )
-    entry_path = plugin / "portable/SKILL.md"
+    entry_path = root / ENTRY_REL
     entry_meta, entry_body = split_frontmatter(entry_path.read_text(encoding="utf-8"), "entry")
     return Sources(
         root=root,
@@ -192,8 +193,7 @@ def _lf_bytes(path: Path) -> bytes:
 
 def skill_files(src: Sources) -> list[tuple[str, bytes]]:
     """The Agent Skill as (path inside the skill directory, content) pairs."""
-    plugin = src.root / PLUGIN_REL
-    files: list[tuple[str, bytes]] = [("SKILL.md", _lf_bytes(plugin / "portable/SKILL.md"))]
+    files: list[tuple[str, bytes]] = [("SKILL.md", _lf_bytes(src.root / ENTRY_REL))]
     for g in sorted(src.guides, key=lambda g: g.name):
         files.append((f"references/{g.name}.md", g.body.encode("utf-8")))
     for source, target in HELPERS:

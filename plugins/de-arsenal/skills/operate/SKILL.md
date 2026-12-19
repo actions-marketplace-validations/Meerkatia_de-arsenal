@@ -41,50 +41,38 @@ stopped, so a schedule that fires again after a crash is the retry.
 1. `arsenal check` passes and `arsenal run` succeeds by hand, twice, the second
    collecting nothing new and leaving every output count unchanged. Schedule `arsenal check && arsenal run` so a bad hand
    edit fails before any data moves.
-2. Secrets are environment variables named in the YAML (`dsn_env: PG_DSN`,
-   `token_env: API_TOKEN`, `${VAR}` in a URL). None are written in a file that
-   could be committed.
+2. Secrets stay out of every file. The specs only name the environment
+   variables that hold them (`dsn_env`, `token_env`), and the person sets the
+   values on the machine that runs the job.
 3. `.arsenal/` is on a disk that survives between runs. It records what is
    finished. Losing it does not corrupt or duplicate output, but the next run
    fetches everything again, and an API read in `cursor` mode starts from the
    beginning of its feed.
 
-## Linux or macOS: cron
+## Setting up the schedule
 
-```cron
-PATH=/home/me/.local/bin:/usr/bin:/bin
-PG_DSN=postgresql://YOUR_USER:YOUR_PASSWORD@db.internal:5432/app
+Any scheduler that runs a command on a timer works: cron on Linux or macOS,
+Task Scheduler on Windows, a scheduled CI job, or a container platform. Ask the
+person which one they use, and set it up with them. Whatever runs the job needs:
 
-23 3 * * *  cd /srv/pipelines/orders && flock -n .arsenal.lock arsenal run >> run.log 2>&1 || curl -sS -X POST -H 'Content-Type: application/json' -d '{"text":"orders pipeline failed"}' "$SLACK_WEBHOOK_URL"
-```
+- the project folder as its working directory;
+- DE Arsenal on its search path and the secrets in its environment, because a
+  scheduler starts with almost nothing set;
+- the command `arsenal check && arsenal run`, with its output kept in a log file;
+- a failure path: a non-zero exit sends an alert (Slack, mail) that the person
+  will see.
 
-`flock -n` stops a slow run from overlapping the next. macOS has no `flock`;
-Arsenal's own lock already refuses a second run of the same pipeline, which
-then exits 2 with `pipeline ... is busy`.
+Two runs of the same pipeline do not overlap: Arsenal's own lock refuses the
+second, which exits 2 with `pipeline ... is busy`. Pick an odd minute rather
+than the top of the hour: APIs are busiest on the hour. On Windows, variables
+set for the user reach a scheduled task only after the person signs out and in.
 
-Pick an odd minute rather than `0 * * * *`: APIs are busiest on the hour.
-
-## Windows: Task Scheduler
-
-```powershell
-$action  = New-ScheduledTaskAction -Execute "arsenal.exe" -Argument "run" -WorkingDirectory "C:\pipelines\orders"
-$trigger = New-ScheduledTaskTrigger -Daily -At 3:23am
-Register-ScheduledTask -TaskName "orders-pipeline" -Action $action -Trigger $trigger
-```
-
-Set credentials as user environment variables (`setx PG_DSN "..."`), then sign
-out and in so the task sees them.
-
-## GitHub Actions or a container
-
-Start from the files in the repository: `examples/deploy/github-actions.yml`
-and `examples/deploy/Dockerfile`. The one thing to carry over is `.arsenal/`:
-the workflow restores and saves it through the Actions cache, and a container
-needs it on a mounted volume. GitHub drops caches unread for 7 days, so a job
-that runs less than weekly starts from nothing each time.
-
-These two examples are checked for syntax only in the project's CI. Run each
-once by hand and watch it before relying on it.
+For CI or a container, DE Arsenal's repository has deployment examples. The one
+thing to carry over is `.arsenal/`: a CI job restores and saves it through its
+cache, and a container needs it on a mounted volume. CI caches that go unread
+for a while are dropped (after 7 days on GitHub), so a job that runs less often
+than that starts from nothing each time. Run either example once by hand and
+watch it before relying on it.
 
 ## Knowing it is stale, not only that it failed
 
@@ -107,20 +95,17 @@ row count, last success and last failure. Run transforms with `arsenal run`, not
 `gladius run` is dated by its output files instead. Without `--max-age-seconds`
 nothing is checked for staleness, and a transform that never ran does not alert.
 
-On 0.6.5 and earlier the command prints the alert but exits 0, so test the
-output instead:
-
-```bash
-pugio status collect.yaml --max-age-seconds 90000 2>&1 | grep -q "status=stale" && echo STALE
-```
+On 0.6.5 and earlier the command prints the alert but exits 0, so check its
+output for `status=stale` instead.
 
 ## Day-to-day commands
 
 ```bash
 pugio status collect.yaml --cost     # units done/failed, rows, bytes, last completion
 pugio dlq list collect.yaml          # what was set aside and why
-tail -50 run.log                     # the last run's output
 ```
+
+The end of the job's log file shows the last run's output.
 
 ## Housekeeping
 

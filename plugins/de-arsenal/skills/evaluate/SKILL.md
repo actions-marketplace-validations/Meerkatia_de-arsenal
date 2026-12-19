@@ -10,8 +10,9 @@ each failure. It never runs a pipeline and never writes to what it audits; its
 only output is under `.arsenal/censor/`. That makes it safe to run at any time,
 including on someone else's project.
 
-Censor is a separate package. If `arsenal eval` prints an install hint, install
-it on the same machine: ask the person to add Censor (the README's install table has the line).
+Censor is a separate part of DE Arsenal. If `arsenal eval` says it is missing,
+ask the person to add it on the same machine, as DE Arsenal's install
+instructions describe.
 
 ## 1. Grade the project
 
@@ -34,7 +35,7 @@ Read the JSON on stdout, not the summary on stderr. Exit code:
 | 2 | Censor could not run or read the target | read the error; usually a wrong path or a missing install |
 
 Dimensions on `quick`: correctness, quality guards, security, operability,
-agent readiness. `standard` adds reliability, freshness and data health.
+and readiness for AI assistants. `standard` adds reliability, freshness and data health.
 The JSON has `score`, `grade` and a `checks` list; each check has `id`,
 `status` (`pass`, `warn`, `fail`, `na`), `evidence` and a `fix`. A freshly
 scaffolded recipe exits 1 (no validation rules yet); that is the starting point,
@@ -49,14 +50,14 @@ fixes and the guide that covers them:
 | Finding | Fix | Guide |
 |---|---|---|
 | no validation, no contract | add rules or a `contract:` block | trust |
-| secret in a spec or URL | move it to an environment variable | operate |
+| secret written in a spec | have the person keep it outside the spec | operate |
 | output older than the limit | find why the schedule stopped | operate, doctor |
 | rows set aside (DLQ) | look at them, fix the rule or the source | trust |
 | key not unique, column all NULL | fix the transform or the key | transform |
 
-The `agent.*` checks look for Claude Code files today (`CLAUDE.md`, the plugin,
-permission rules). If the person works with another agent, say that these
-checks do not apply to it rather than adding Claude files they will not use.
+The assistant-readiness checks look for one particular assistant's project
+files. If they do not fit how the person works, say that these checks do not
+apply rather than adding files they will not use.
 
 Change one thing, rerun the pipeline if the fix touched data, then audit again.
 Do not edit a spec only to make a check pass when the data underneath is still
@@ -78,12 +79,13 @@ For a daily job, 26 hours leaves room for a late run.
 ```bash
 censor audit --files 'data/clean/*.parquet' --key id --time-column created_at
 censor audit --duckdb .arsenal/dataset.duckdb --table published --key id
-censor audit --table public.orders --postgres-dsn-env PG_DSN --key id --max-age-hours 24
 ```
 
+Censor can also read a Postgres table; `censor audit --help` lists the option
+that names its connection, which the person sets up and Censor never prints.
+
 `--key` is the column (or columns, comma-separated) that should identify a row.
-Ask for it if it is not obvious; a wrong key reports false duplicates. The
-Postgres DSN is read from the named variable and never printed.
+Ask for it if it is not obvious; a wrong key reports false duplicates.
 
 Over 2,000 files, 5 GB or 50 million rows, the data-health checks are skipped
 and the report says so. Then choose one of `--sample 1%`, `--since <date>`

@@ -24,9 +24,9 @@ files that keeps changing, use `arsenal dataset` (start guide).
 ### 1. Profile
 
 For delimited text, profile the file with the CLI. Where it is not installed
-(a hosted chat with the portable skill), use the copy of the same profiler,
-`scripts/profile_file.py` beside the root SKILL.md; it takes the same arguments. For Excel and
-JSONL inspect a sheet or JSON records directly.
+(a hosted chat with the portable skill), use the copy of the same profiler that
+ships with that skill; it takes the same arguments. For Excel and JSONL inspect
+a sheet or JSON records directly.
 
 ```bash
 pugio profile path/to/file.csv
@@ -70,8 +70,7 @@ sink:
 alone. Keep originals outside the folder the glob reads:
 
 ```bash
-pugio profile original/sales.tsv \
-  --normalize input/sales.csv
+pugio profile original/sales.tsv --normalize input/sales.csv
 ```
 
 ### 4. Files that keep arriving
@@ -86,16 +85,16 @@ pugio profile original/sales.tsv \
 
 ## REST API
 
-Make one request by hand first (`curl`) and read the response: where the list
-of records is, and how the next page is named.
+Look at one real response first: where the list of records is, and how the
+next page is named.
 
 ```yaml
 name: orders-api
 source:
   type: rest
-  url: https://api.example.com/v1/orders
+  url: <the API's address>
   headers: { Accept: application/json }
-  auth: { type: static_token, token_env: API_TOKEN }   # sends Authorization: Bearer
+  auth: { type: static_token, token_env: ORDERS_API_TOKEN }   # the person sets it
   pagination:
     mode: page            # offset | page | cursor | link
     param: page
@@ -122,8 +121,9 @@ Things that silently lose data if skipped:
   maximum page size is known. The default stops at the first page shorter than
   `size`; if the server caps pages below `size`, that is page one, and the run
   reports success with one page.
-- **A key in the query string** is written as `${ENV_VAR}` inside `url`. It
-  will then appear in the state file and logs; say so to the person.
+- **A key in the query string** goes into `url` as a reference to an
+  environment variable (the ingest spec reference shows the form). It will then
+  appear in the state file and logs; say so to the person.
 - **A response that is not UTF-8** (many Korean public-data APIs): `encoding: euc-kr`.
 - After the first run, compare the row count with the total the API reports.
 
@@ -143,7 +143,7 @@ sink:
 ```
 
 The table is read in chunks of `split.key`, each chunk a unit that is skipped
-on rerun. A wrong password can be retried several times before the run fails;
+on rerun. Wrong sign-in details can be retried several times before the run fails;
 that is a known misclassification, not a network problem.
 
 ## Where it lands

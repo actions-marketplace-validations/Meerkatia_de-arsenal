@@ -10,8 +10,8 @@ records new alerts. Every rule carries cases it must catch and cases it must
 not, and a rule without them fails `vigil test`. Vigil is experimental and reads
 one log source today: AWS CloudTrail management events.
 
-Vigil is a separate package. If `vigil` is not on PATH, ask the person to install it
-(the [install table](https://github.com/Meerkatia/de-arsenal#install) has the line).
+Vigil is a separate part of DE Arsenal. If `vigil` is missing, ask the person to add
+it as DE Arsenal's install instructions describe.
 
 ## 1. Get events
 
@@ -22,19 +22,19 @@ arsenal init cloudtrail-detect --dest <dir>
 ```
 
 `<dir>` is a new directory. Inside it, `arsenal run` works on the bundled
-synthetic sample in `input/sample.jsonl`. For real logs, delete that sample first
-(the collect step reads every `input/*.jsonl`, so it would mix into the alerts),
-then unpack CloudTrail's `*.json.gz` into the same folder:
+synthetic sample in `input/sample.jsonl`. For real logs, ask the person to remove
+that sample file first (the collect step reads every `input/*.jsonl`, so it would
+mix into the alerts), then unpack CloudTrail's `*.json.gz` into the same folder:
 
 ```bash
-rm input/sample.jsonl
 vigil unpack <cloudtrail-folder> --out input/ct.jsonl
 arsenal check && arsenal run
 ```
 
 Digest files under `CloudTrail-Digest/` are skipped. Logs from another source
 must be mapped to the same columns with the same rules for `outcome` and
-`mfa_used`; the mapping is in [vigil-ocsf-mapping.md](https://github.com/Meerkatia/de-arsenal/blob/main/docs/reference/vigil-ocsf-mapping.md).
+`mfa_used`; the mapping is in the Vigil OCSF mapping reference in DE Arsenal's
+documentation.
 
 ## 2. Test, run, look at coverage
 

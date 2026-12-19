@@ -36,7 +36,7 @@ def fake_root(tmp_path: Path) -> Path:
     for pkg in (REPO / "packages").iterdir():
         if pkg.is_dir():
             (tmp_path / "packages" / pkg.name).mkdir(parents=True)
-    for rel in (bs.MANIFEST_REL, *(Path(source) for source, _ in bs.HELPERS)):
+    for rel in (bs.MANIFEST_REL, bs.ENTRY_REL, *(Path(source) for source, _ in bs.HELPERS)):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, tmp_path / rel)
     return tmp_path
@@ -101,7 +101,7 @@ def test_build_refuses_to_replace_a_directory_it_did_not_write(tmp_path: Path) -
 
 
 def test_crlf_sources_build_the_same_skill(fake_root: Path, tmp_path: Path) -> None:
-    for path in (fake_root / "plugins/de-arsenal").rglob("*.md"):
+    for path in [*(fake_root / "plugins/de-arsenal").rglob("*.md"), fake_root / bs.ENTRY_REL]:
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     lf_zip, _ = bs.build(REPO, tmp_path / "lf")
     crlf_zip, _ = bs.build(fake_root, tmp_path / "crlf")
@@ -135,7 +135,7 @@ def test_check_reports_unlisted_skill_and_unlinked_entry(fake_root: Path) -> Non
 
 
 def test_check_reports_entry_without_guide_link(fake_root: Path) -> None:
-    entry = fake_root / "plugins/de-arsenal/portable/SKILL.md"
+    entry = fake_root / bs.ENTRY_REL
     text = entry.read_text(encoding="utf-8").replace("(references/detect.md)", "(detect)")
     entry.write_text(text, encoding="utf-8")
     problems = bs.check(bs.load_sources(fake_root))

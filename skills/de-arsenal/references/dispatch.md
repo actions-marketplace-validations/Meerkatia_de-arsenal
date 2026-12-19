@@ -19,8 +19,8 @@ decision the person makes, not something you do on your own.
   | `upsert` (default) | new keys and keys whose content changed |
   | `mirror` | the above, plus a delete request for keys that left the source |
 
-- **Where.** The URL and the token variable. Prefer a test endpoint or a test
-  channel for the first run.
+- **Where.** The endpoint, and where the person keeps its token. Prefer a test
+  endpoint or a test channel for the first run.
 
 ## 2. Write the spec
 
@@ -33,19 +33,20 @@ key: [customer_id]
 mode: upsert
 destination:
   type: http
-  url: https://api.example.com/v1/alerts
-  headers: { Authorization: "Bearer ${ALERTS_TOKEN}" }
+  url: <the endpoint the person named>
   body: { id: "{customer_id}", score: "{risk_score}" }
   idempotency_header: Idempotency-Key
   rps: 5
 ```
 
-For Slack, `type: slack`, `url: ${SLACK_WEBHOOK_URL}` and a `text:` template
-such as `"{customer_id}: risk {risk_score}"`. Fields:
-[dispatch-schema.md](https://github.com/Meerkatia/de-arsenal/blob/main/docs/reference/dispatch-schema.md).
+For Slack, `type: slack` and a `text:` template such as
+`"{customer_id}: risk {risk_score}"`. Every field is in the dispatch spec
+reference in DE Arsenal's documentation.
 
-`${ENV_VAR}` works in `url` and `headers` and is never stored. It is **not**
-expanded in `body` or `text`, so never put a secret there.
+A token, or a Slack address that works like one, never goes into the spec as
+its value. The spec refers to it by the name of an environment variable that
+the person sets, in `url` or `headers` only, and that value is never stored.
+`body` and `text` do not read variables, so never put a secret there.
 
 ## 3. Plan, then run
 
@@ -74,8 +75,8 @@ source row count with `arsenal query` before approving `--confirm-deletes`.
 A column classified sensitive (email, phone, card number, ...) among those sent
 stops the run with no flag to skip it (0.9.0+; `pilum plan` warns first). Send
 only the columns needed with `body`, or ask the person whether the column may
-leave; if yes, they list it under `safety.allow_sensitive` in the spec. Do not
-write or edit `sensitivity.yaml` to downgrade a column; ask the person.
+leave; if yes, they list it under `safety.allow_sensitive` in the spec. Never
+change how a column is classified to get past this; ask the person.
 
 ## 4. Failures
 
@@ -86,8 +87,8 @@ at all (bad spec, destination unavailable). Read `pilum status`:
   run, then parked as dead letters after `dlq.after_attempts` tries.
 - Other 4xx park the record at once with the response text. Show it; it usually
   names the bad field.
-- 401 or 403 stops the run. The token is wrong or expired; ask the person to fix
-  the variable.
+- 401 or 403 stops the run. The token is wrong or expired; ask the person to
+  replace it.
 
 After the cause is fixed, `pilum replay churn.yaml` puts dead letters back in
 line for the next run.

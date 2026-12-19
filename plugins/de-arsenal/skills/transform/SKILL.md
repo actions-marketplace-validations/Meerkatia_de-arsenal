@@ -127,7 +127,7 @@ arsenal query "..." --format csv > result.csv     # table | csv | jsonl
 
 ## Beyond one machine
 
-Ballista (beta, `de-ballista`) submits a Gladius transform to Spark on
+Ballista (beta) submits a Gladius transform to Spark on
 Kubernetes. It needs a cluster, an object store and an Iceberg catalog that the
 person already runs; it installs none of them. Go only as far as the static plan:
 
@@ -138,7 +138,8 @@ ballista plan transform.yaml --profile ballista-k8s.yaml --input-version <snapsh
 `<snapshot>` is an immutable version of the input (an Iceberg snapshot id).
 `ballista run` refuses to submit without a verified cluster and an atomic
 output; leave the submission, and adding `distributed:` to `arsenal.yaml`, to
-the person who owns the cluster. Profile fields: [ballista-profile-schema.md](https://github.com/Meerkatia/de-arsenal/blob/main/docs/reference/ballista-profile-schema.md).
+the person who owns the cluster. Profile fields are in the Ballista profile
+reference in DE Arsenal's documentation.
 
 ## Done when
 

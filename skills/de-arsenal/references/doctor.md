@@ -14,13 +14,15 @@ change nothing until the cause is named.
 
 ```bash
 arsenal check                                # is every spec valid? (0.6.6+)
-git diff                                     # what was edited since it last worked
 arsenal run                                  # the exact error text
 pugio status collect.yaml --cost             # done / failed / running, rows
 pugio dlq list collect.yaml                  # set aside, with reasons
 gladius query "SELECT count(*) FROM './data/raw/*.parquet'"
 gladius compile transform.yaml               # the SQL the transform runs
 ```
+
+Also find out what was edited since it last worked: ask the person, or read the
+project's change history if it has one.
 
 Then count at each stage (source, collected, transformed) and find the stage
 where the number changes. The cause is there.
@@ -37,7 +39,7 @@ where the number changes. The cause is there.
 | Run succeeds with `fetched=0 written=0` | Everything was already collected. This is the normal second run | Nothing. If new data was expected, see the next rows |
 | A file was edited but nothing changed | Files are collected once, by path | `detect_changes: true` with a `duckdb` or `postgres` sink |
 | API run succeeds with exactly one page | Server caps page size below `pagination.size` | `stop_on: empty_page` |
-| API returns fewer rows than its own total | Wrong `record_path`, or a filter in the URL | Request one page with `curl` and compare |
+| API returns fewer rows than its own total | Wrong `record_path`, or a filter in the request | Look at one page of the response and compare |
 | Zero rows loaded, no error | `validate` with the default `on_violation: quarantine` set whole files aside | `pugio dlq list`; switch to `on_violation: split` |
 | Fewer rows than the source | Rows set aside, a `filter`, or `dedup` on a key that is not unique | Reconcile: loaded + set aside + filtered + deduplicated = source |
 | More rows than the source | A join key that is not unique on the other table, or a changed file kept twice in a Parquet sink | Count per key on both sides of the join; use an upsert sink |
@@ -47,24 +49,21 @@ where the number changes. The cause is there.
 | `NA` or `-` still present as text | `null_values` applies to numeric and date columns only | `nullif(col, '-')` in a transform |
 | Warning that files disagree on a column's type | Type inferred per file | Pin with `column_types` |
 | Unit failed with a schema drift message | The source added, renamed or retyped a column | Decide with the person: accept (`warn` once, then back to `block`) or fix upstream |
-| `postgres sink requires the 'postgres' extra` | Driver not installed | Ask the person to reinstall with the `postgres` extra (README install table) |
-| Database source retries for a long time, then fails | A wrong password is retried like a network error | Check the DSN in the environment variable |
+| `postgres sink requires the 'postgres' extra` | Postgres support not added | Ask the person to add DE Arsenal's Postgres support, as its install instructions describe |
+| Database source retries for a long time, then fails | Wrong sign-in details are retried like a network error | Ask the person to check the connection details they set for that source |
 | `dlq retry` refused | REST `cursor` or `link` pages cannot be re-requested | Keep the set-aside rows as the record; re-collect from scratch only if they are needed |
-| Scheduled run works by hand but not from cron | cron has no `PATH` or environment variables | Set them in the crontab; see `operate` |
+| Scheduled run works by hand but not from the scheduler | The scheduler starts with almost nothing set | See `operate` |
 | Every scheduled run starts from zero | `.arsenal/` is not kept between runs | Persist it (disk, cache or volume) |
 
 ## Starting over, as a last resort
 
 Re-collecting is safe for output: Parquet file names come from the input unit
 and database sinks upsert on `merge_key`, so the same data lands on itself.
-It costs time and API calls. Ask before doing it, and move rather than delete:
+It costs time and API calls. Ask before doing it, and set the old state aside
+rather than deleting it: rename the `.arsenal` folder, for example with today's
+date added to its name, then run `arsenal run` again.
 
-```bash
-mv .arsenal .arsenal.bak-$(date +%Y%m%d)
-arsenal run
-```
-
-For a Parquet sink also move the output directory, or files from units that no
+For a Parquet sink also set the output directory aside, or files from units that no
 longer exist stay behind.
 
 ## What it does not do

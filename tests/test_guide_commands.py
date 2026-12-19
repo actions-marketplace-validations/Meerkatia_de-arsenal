@@ -19,7 +19,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "de-arsenal"
-GUIDES = sorted([PLUGIN / "portable" / "SKILL.md", *PLUGIN.glob("skills/*/SKILL.md")])
+GUIDES = sorted([ROOT / "scripts" / "portable" / "SKILL.md", *PLUGIN.glob("skills/*/SKILL.md")])
 CLI_MODULES = {
     "arsenal": "arsenal.cli",
     "pugio": "pugio.cli",
