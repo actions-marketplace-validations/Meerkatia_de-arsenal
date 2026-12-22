@@ -12,7 +12,7 @@ Top-level Hasta YAML model, deliberately separate from batch PipelineSpec.
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `name` | string | Yes |  |  |
-| `source` | RestPollSourceSpec \| DatabaseOutboxSourceSpec \| TableCursorSourceSpec | Yes |  |  |
+| `source` | RestPollSourceSpec \| KafkaSourceSpec \| DatabaseOutboxSourceSpec \| TableCursorSourceSpec | Yes |  |  |
 | `sink` | ParquetSinkSpec \| DuckDBSinkSpec \| PostgresSinkSpec | Yes |  |  |
 | `stream` | StreamSettings | Yes |  |  |
 | `state_dir` | string | No | `".arsenal"` |  |
@@ -87,6 +87,25 @@ DuckDB 파일 싱크 (M2) — temp 테이블 → MERGE로 멱등 upsert.
 | `field` | string | Yes |  |  |
 | `allowed_lateness` | string | No | `"PT0S"` |  |
 | `on_late` | "drop" \| "quarantine" \| "append" | No | `"quarantine"` |  |
+
+## KafkaSourceSpec
+
+A Kafka (or Redpanda) topic read in microbatches.
+
+Hasta owns the offsets: they live in its checkpoint, never in a consumer
+group, so a batch and its offsets commit together and a crashed batch is
+re-read over exactly the same offset range.
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `type` | "kafka" | Yes |  |  |
+| `bootstrap_servers` | string | Yes |  |  |
+| `topic` | string | Yes |  |  |
+| `start` | "earliest" \| "latest" | No | `"earliest"` | Where a stream with no checkpoint begins. `latest` pins the current end offsets on the first poll, so only later messages are read. |
+| `value_format` | "json" \| "raw" | No | `"json"` | `json`: each value is a JSON object whose fields become columns. `raw`: the value is kept as text in a `value` column. |
+| `properties` | object<string, string> | No |  | Extra librdkafka settings, such as security.protocol. No secrets. |
+| `sasl_username_env` | string \| null | No | `null` |  |
+| `sasl_password_env` | string \| null | No | `null` |  |
 
 ## ParquetSinkSpec
 

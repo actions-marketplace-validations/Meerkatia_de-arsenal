@@ -247,6 +247,86 @@
       "title": "EventTimeSpec",
       "type": "object"
     },
+    "KafkaSourceSpec": {
+      "additionalProperties": false,
+      "description": "A Kafka (or Redpanda) topic read in microbatches.\n\nHasta owns the offsets: they live in its checkpoint, never in a consumer\ngroup, so a batch and its offsets commit together and a crashed batch is\nre-read over exactly the same offset range.",
+      "properties": {
+        "type": {
+          "const": "kafka",
+          "title": "Type",
+          "type": "string"
+        },
+        "bootstrap_servers": {
+          "minLength": 1,
+          "title": "Bootstrap Servers",
+          "type": "string"
+        },
+        "topic": {
+          "minLength": 1,
+          "title": "Topic",
+          "type": "string"
+        },
+        "start": {
+          "default": "earliest",
+          "description": "Where a stream with no checkpoint begins. `latest` pins the current end offsets on the first poll, so only later messages are read.",
+          "enum": [
+            "earliest",
+            "latest"
+          ],
+          "title": "Start",
+          "type": "string"
+        },
+        "value_format": {
+          "default": "json",
+          "description": "`json`: each value is a JSON object whose fields become columns. `raw`: the value is kept as text in a `value` column.",
+          "enum": [
+            "json",
+            "raw"
+          ],
+          "title": "Value Format",
+          "type": "string"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra librdkafka settings, such as security.protocol. No secrets.",
+          "title": "Properties"
+        },
+        "sasl_username_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sasl Username Env"
+        },
+        "sasl_password_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sasl Password Env"
+        }
+      },
+      "required": [
+        "type",
+        "bootstrap_servers",
+        "topic"
+      ],
+      "title": "KafkaSourceSpec",
+      "type": "object"
+    },
     "ParquetSinkSpec": {
       "additionalProperties": false,
       "properties": {
@@ -573,6 +653,7 @@
         "mapping": {
           "database_outbox": "#/$defs/DatabaseOutboxSourceSpec",
           "database_table_cursor": "#/$defs/TableCursorSourceSpec",
+          "kafka": "#/$defs/KafkaSourceSpec",
           "rest_poll": "#/$defs/RestPollSourceSpec"
         },
         "propertyName": "type"
@@ -580,6 +661,9 @@
       "oneOf": [
         {
           "$ref": "#/$defs/RestPollSourceSpec"
+        },
+        {
+          "$ref": "#/$defs/KafkaSourceSpec"
         },
         {
           "$ref": "#/$defs/DatabaseOutboxSourceSpec"

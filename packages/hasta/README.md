@@ -1,15 +1,15 @@
 # Hasta (`de-hasta`)
 
-Leased REST and Postgres outbox microbatch ingestion with durable checkpoints
-and deterministic batch identities. CDC v1 consumes immutable `I`/`U`/`D`
+Leased REST, Kafka and Postgres outbox microbatch ingestion with durable
+checkpoints and deterministic batch identities. CDC v1 consumes immutable `I`/`U`/`D`
 outbox envelopes ordered by `sequence`, then applies them transactionally to
 DuckDB or Postgres with an event-id ledger for replay safety.
 
 `hasta run stream.yaml --once` processes at most one available batch. A table
 cursor declaration is validated conservatively but is not treated as CDC: it
-cannot observe hard deletes, so use an outbox when deletes matter. Kafka,
-binlog/WAL or other log-based CDC, raw SQL, and long-running daemon supervision
-are not part of v1.
+cannot observe hard deletes, so use an outbox when deletes matter. Binlog/WAL
+or other database-log CDC, raw SQL, and long-running daemon supervision are not
+part of v1.
 
 ## Quickstart
 
@@ -21,6 +21,49 @@ hasta run examples/hasta/orders-stream.yaml       # terminal 2: stream until sto
 `Ctrl-C` (or `SIGTERM` from a supervisor) finishes the batch in flight, commits
 it, releases the lease and prints the run report with `"stopped": true`. A second
 signal aborts immediately; the next run resumes from the last committed batch.
+
+## Kafka and Redpanda
+
+`pip install "de-hasta[kafka]"` adds a `kafka` source (confluent-kafka; with the
+full CLI, `uv tool install "de-arsenal[streaming]" --with confluent-kafka`). Each JSON
+message value becomes a row, with `_kafka_partition`, `_kafka_offset`,
+`_kafka_timestamp` (ms) and `_kafka_key` beside its fields; `value_format: raw`
+keeps the value as text instead.
+
+```yaml
+source:
+  type: kafka
+  bootstrap_servers: localhost:19092
+  topic: orders
+  start: earliest          # or latest
+```
+
+A complete spec with a contract and late-event handling is
+[examples/hasta/kafka-orders.yaml](https://github.com/Meerkatia/de-arsenal/blob/main/examples/hasta/kafka-orders.yaml),
+and [examples/hasta/produce_orders.py](https://github.com/Meerkatia/de-arsenal/blob/main/examples/hasta/produce_orders.py)
+writes synthetic orders to a topic at a chosen rate.
+
+How it differs from a consumer group:
+
+- **Hasta owns the offsets.** They are stored in the stream checkpoint and
+  advance only after the sink has written the batch. Nothing is committed to the
+  broker, so `hasta checkpoint show` is the one place to read where a stream is.
+- **A batch is bounded.** A poll reads at most up to each partition's high
+  watermark at the start of the poll, and stops at `max_records`, `max_bytes` or
+  `max_wait_seconds`.
+- **A crash replays the same batch.** If the process dies after the sink wrote a
+  batch but before the checkpoint moved, the next run re-reads exactly that
+  offset range from the ledger instead of polling a bigger batch, so the batch
+  keeps its identity and a Parquet sink does not get a second copy. Tested on a
+  real Redpanda broker: 20,000 orders through eight such crashes while a producer
+  kept writing arrive exactly once (`tests/test_kafka_redpanda.py`).
+- **Deleted offsets fail the poll.** If retention or compaction removed offsets
+  the checkpoint still needs, the run stops with an error naming the range;
+  `hasta checkpoint reset --confirm` restarts from the oldest message.
+- Broker addresses and connection `properties` are not part of the batch
+  identity, so moving a cluster does not re-write uncommitted batches. Secrets go
+  in `sasl_username_env` / `sasl_password_env`; `properties` refuses keys that
+  look like secrets.
 
 ## Operating a stream
 
@@ -55,3 +98,6 @@ events through 12 crashing runners arrive exactly once
   Header *values* are not part of the stream revision, so rotating a token
   never changes batch identities.
 - One runner per stream (single-host SQLite lease); no daemon supervision.
+- Kafka: one topic per stream, JSON objects or raw text values (no Avro or
+  Protobuf schema registry), read_committed isolation. A Parquet sink appends;
+  for current-state tables use a DuckDB or Postgres sink with a `merge_key`.

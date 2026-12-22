@@ -1,0 +1,20 @@
+# Hadoop S3A settings for Parquet inputs (s3://lake/...) in the local lab.
+# Ballista's profile only allowlists spark.{sql,driver,executor,kubernetes}.*
+# keys, so the S3A endpoint goes in through Spark's own Kubernetes route:
+# spark.kubernetes.hadoop.configMapName mounts this as HADOOP_CONF_DIR in the
+# driver and executors. Credentials still come from the pod's environment
+# (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY via pod-template.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ballista-lab-hadoop
+  namespace: ballista-e2e
+data:
+  core-site.xml: |
+    <?xml version="1.0"?>
+    <configuration>
+      <property><name>fs.s3a.endpoint</name><value>http://minio:9000</value></property>
+      <property><name>fs.s3a.path.style.access</name><value>true</value></property>
+      <property><name>fs.s3a.connection.ssl.enabled</name><value>false</value></property>
+      <property><name>fs.s3a.endpoint.region</name><value>us-east-1</value></property>
+    </configuration>

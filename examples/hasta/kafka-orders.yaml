@@ -1,0 +1,41 @@
+# Hasta + Kafka/Redpanda — stream a topic of JSON orders into Parquet.
+#
+#   docker run -d --name redpanda -p 19092:19092 redpandadata/redpanda:v25.2.10 \
+#     redpanda start --mode dev-container --smp 1 \
+#     --kafka-addr external://0.0.0.0:19092 --advertise-kafka-addr external://localhost:19092
+#   uv run --with confluent-kafka python examples/hasta/produce_orders.py --rate 2000   # terminal 1
+#   hasta run examples/hasta/kafka-orders.yaml                                           # terminal 2
+#
+# Offsets live in Hasta's checkpoint, not in a consumer group: a batch and its
+# offsets commit together, and a crash re-reads exactly the uncommitted range.
+name: kafka-orders
+state_dir: .arsenal/hasta
+source:
+  type: kafka
+  bootstrap_servers: localhost:19092   # or ${KAFKA_BOOTSTRAP} to read it from the environment
+  topic: orders
+  start: earliest            # or latest: only messages produced after the first poll
+  value_format: json         # each value is a JSON object; fields become columns
+  # properties: {security.protocol: SASL_SSL, sasl.mechanism: PLAIN}
+  # sasl_username_env: KAFKA_USERNAME
+  # sasl_password_env: KAFKA_PASSWORD
+stream:
+  name: orders
+  poll_interval_seconds: 1
+  batch:
+    max_records: 5000
+    max_bytes: 16000000
+    max_wait_seconds: 2
+  event_time:
+    field: created_at
+    allowed_lateness: PT10M
+    on_late: quarantine
+contract:
+  on_violation: quarantine
+  allow_extra: true
+  columns:
+    - {name: order_id, type: int64, nullable: false}
+    - {name: amount, type: double, nullable: false}
+sink:
+  type: parquet
+  path: data/kafka-orders

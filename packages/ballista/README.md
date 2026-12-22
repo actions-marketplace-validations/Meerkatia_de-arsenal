@@ -19,6 +19,15 @@ ballista reconcile <run-id> --profile ballista-k8s.yaml --state-dir .arsenal
 ballista cancel <run-id> --profile ballista-k8s.yaml --state-dir .arsenal
 ```
 
+To try the whole path on one machine (kind, MinIO, an Iceberg REST catalog and Spark, with
+TPC-H data checked against DuckDB), see [lab/](https://github.com/Meerkatia/de-arsenal/tree/main/packages/ballista/lab) and
+[docs/local-lab.md](https://github.com/Meerkatia/de-arsenal/blob/main/docs/local-lab.md):
+
+```text
+packages/ballista/lab/lab.sh up
+packages/ballista/lab/lab.sh run 1
+```
+
 `plan` performs static checks. `run`, `reconcile`, and `cancel` also require a
 configured remote immutable blob adapter and verified cluster probe; the base CLI
 reports that missing integration instead of pretending a local file write is a

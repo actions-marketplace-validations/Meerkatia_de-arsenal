@@ -38,6 +38,75 @@ class RestPollSourceSpec(_Frozen):
     limit_param: str | None = None
 
 
+_KAFKA_SECRET_MARKERS = ("password", "secret", "token")
+# Set by the source itself: a user value would break offset ownership or replay.
+_KAFKA_RESERVED = frozenset(
+    {
+        "bootstrap.servers",
+        "group.id",
+        "enable.auto.commit",
+        "enable.auto.offset.store",
+        "enable.partition.eof",
+        "auto.offset.reset",
+        "isolation.level",
+        "sasl.username",
+        "sasl.password",
+    }
+)
+
+
+class KafkaSourceSpec(_Frozen):
+    """A Kafka (or Redpanda) topic read in microbatches.
+
+    Hasta owns the offsets: they live in its checkpoint, never in a consumer
+    group, so a batch and its offsets commit together and a crashed batch is
+    re-read over exactly the same offset range.
+    """
+
+    type: Literal["kafka"]
+    bootstrap_servers: str = Field(min_length=1)
+    topic: str = Field(min_length=1)
+    start: Literal["earliest", "latest"] = Field(
+        default="earliest",
+        description=(
+            "Where a stream with no checkpoint begins. `latest` pins the current end "
+            "offsets on the first poll, so only later messages are read."
+        ),
+    )
+    value_format: Literal["json", "raw"] = Field(
+        default="json",
+        description=(
+            "`json`: each value is a JSON object whose fields become columns. "
+            "`raw`: the value is kept as text in a `value` column."
+        ),
+    )
+    properties: dict[str, str] = Field(
+        default_factory=dict,
+        description="Extra librdkafka settings, such as security.protocol. No secrets.",
+    )
+    sasl_username_env: str | None = None
+    sasl_password_env: str | None = None
+
+    @field_validator("properties")
+    @classmethod
+    def _properties_hold_no_secrets(cls, value: dict[str, str]) -> dict[str, str]:
+        for key in value:
+            lowered = key.lower()
+            if key in _KAFKA_RESERVED:
+                raise ValueError(f"kafka property {key!r} is set by Hasta")
+            if any(marker in lowered for marker in _KAFKA_SECRET_MARKERS):
+                raise ValueError(
+                    f"kafka property {key!r} looks like a secret; use sasl_password_env"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _sasl_envs_come_together(self) -> KafkaSourceSpec:
+        if (self.sasl_username_env is None) != (self.sasl_password_env is None):
+            raise ValueError("set both sasl_username_env and sasl_password_env, or neither")
+        return self
+
+
 class DatabaseOutboxSourceSpec(_Frozen):
     """Postgres append-only outbox declaration for CDC current-state apply."""
 
@@ -135,7 +204,7 @@ class TableCursorSourceSpec(_Frozen):
 
 
 StreamSourceSpec = Annotated[
-    RestPollSourceSpec | DatabaseOutboxSourceSpec | TableCursorSourceSpec,
+    RestPollSourceSpec | KafkaSourceSpec | DatabaseOutboxSourceSpec | TableCursorSourceSpec,
     Field(discriminator="type"),
 ]
 
@@ -210,4 +279,15 @@ class StreamSpec(_Frozen):
         headers: object = source.get("headers")
         if isinstance(headers, dict):
             source["headers"] = sorted(cast(dict[str, Any], headers))
+        if source.get("type") == "kafka":
+            # A Kafka batch is identified by topic and offsets. Broker addresses
+            # and connection settings change when a cluster moves; they must not
+            # give an uncommitted batch a new identity.
+            for key in (
+                "bootstrap_servers",
+                "properties",
+                "sasl_username_env",
+                "sasl_password_env",
+            ):
+                source.pop(key, None)
         return payload

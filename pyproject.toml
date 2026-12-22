@@ -52,6 +52,9 @@ dev = [
     "ruff>=0.6",
     "pyright>=1.1",
     "testcontainers[postgres]>=4.7",
+    # de-hasta[kafka] runtime, so the Kafka source is type-checked and tested
+    # against a real Redpanda broker.
+    "confluent-kafka>=2.4",
     # de-ballista[object-store] runtime, so CI type-checks and tests the real
     # conditional-write staging store instead of skipping it.
     "obstore>=0.7",

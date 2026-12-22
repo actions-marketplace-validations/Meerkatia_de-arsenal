@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 import pyarrow as pa
 from scutum import ContractColumn, DataContract
@@ -41,7 +41,7 @@ from hasta.model import (
     cdc_event_hash,
 )
 from hasta.sink import PugioStreamingSink
-from hasta.sources import PostgresOutboxSource, RestPollingSource
+from hasta.sources import KafkaSource, PostgresOutboxSource, RestPollingSource
 from hasta.spec import EventTimeSpec, StreamSpec
 from pugio.dlq import write_dlq
 from pugio.sinks.cdc import DuckDBChangeSink, PostgresChangeSink
@@ -196,6 +196,8 @@ class StreamRunner:
     def _build_source(spec: StreamSpec) -> StreamingSource:
         if spec.source.type == "rest_poll":
             return RestPollingSource(spec.source)
+        if spec.source.type == "kafka":
+            return KafkaSource(spec.source, stream_name=spec.stream.name)
         if spec.source.type == "database_outbox":
             return PostgresOutboxSource(spec.source)
         if spec.source.type == "database_table_cursor":
@@ -284,7 +286,7 @@ class StreamRunner:
                 if refreshed is None:
                     raise LeaseLostError(f"lease lost before polling {self.resource!r}")
                 lease = refreshed
-                microbatch = self._source.poll(after, self.spec.stream.batch.limits())
+                microbatch = self._poll(after)
                 polls += 1
                 result = self._process_batch(
                     microbatch,
@@ -309,6 +311,35 @@ class StreamRunner:
                 lease.fence,
                 "" if released else " — already expired or taken over",
             )
+
+    def _poll(self, after: StreamPosition | None) -> MicroBatch:
+        """Poll the source, or replay the batch a crashed run planned but never committed.
+
+        Only sources with a ``replay(start, end)`` method can re-read an exact
+        range (Kafka). Without it a new poll from the checkpoint is the replay,
+        which is what REST cursors and outbox sequences already guarantee.
+        """
+
+        replay = getattr(self._source, "replay", None)
+        if callable(replay):
+            pending = self._store.latest_stream_batch(
+                self.spec.name,
+                self.spec.stream.name,
+                revision=self._revision,
+                generation=self._checkpoint_generation(),
+            )
+            if pending is not None and pending.status != "committed":
+                resumes_here = after is None or dict(after.canonical()) == dict(
+                    pending.start_position
+                )
+                if resumes_here:
+                    logger.info("replaying uncommitted batch %s", pending.batch_id)
+                    batch = replay(
+                        StreamPosition(pending.start_position),
+                        StreamPosition(pending.end_position),
+                    )
+                    return cast(MicroBatch, batch)
+        return self._source.poll(after, self.spec.stream.batch.limits())
 
     def stop(self) -> None:
         """Request a graceful stop after the in-flight batch commits."""

@@ -822,6 +822,28 @@ class StateStore:
             generation=int(row[13]),
         )
 
+    def latest_stream_batch(
+        self,
+        pipeline: str,
+        stream_name: str,
+        *,
+        revision: str,
+        generation: int,
+    ) -> StreamBatch | None:
+        """The most recently planned batch of this revision and generation.
+
+        A source that can re-read a range (Kafka offsets) uses it to replay a
+        batch that was planned but never committed, instead of polling a new,
+        differently sized batch over the same start.
+        """
+
+        row = self._conn.execute(
+            "SELECT batch_id FROM stream_batches WHERE pipeline=? AND stream_name=? "
+            "AND revision=? AND generation=? ORDER BY rowid DESC LIMIT 1",
+            (pipeline, stream_name, revision, generation),
+        ).fetchone()
+        return None if row is None else self.stream_batch(str(row[0]))
+
     def commit_stream_batch(
         self,
         batch_id: str,

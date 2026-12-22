@@ -41,13 +41,13 @@ jobs:
       - run: uv run python scripts/gen_schema_docs.py --check
       - run: uv run python scripts/build_skill.py --check
       - name: Pull test container images
-        # The Postgres/MySQL tests pull these through testcontainers, which
+        # The Postgres/MySQL/Redpanda tests pull these through testcontainers, which
         # does not retry: one dropped connection to Docker Hub turned six
         # tests into errors. Pull them here, with retries, before pytest.
         if: runner.os == 'Linux'
         run: |
           ryuk=$(uv run python -c "from testcontainers.core.config import testcontainers_config as c; print(c.ryuk_image)")
-          for image in postgres:16-alpine mysql:8.0 "$ryuk"; do
+          for image in postgres:16-alpine mysql:8.0 redpandadata/redpanda:v25.2.10 "$ryuk"; do
             for attempt in 1 2 3 4 5; do
               docker pull -q "$image" && continue 2
               echo "pull of $image failed (attempt $attempt)"

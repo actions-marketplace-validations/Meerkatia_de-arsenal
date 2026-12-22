@@ -1,5 +1,6 @@
 name: ballista-e2e
-# Real Spark-on-Kubernetes run: kind + MinIO + Iceberg REST + the worker image.
+# Real Spark-on-Kubernetes run: kind + MinIO + Iceberg REST + the worker image,
+# then the local lab's TPC-H check at SF0.1 (packages/ballista/lab).
 # Too slow for every push, so it runs nightly, on demand, and on PRs that
 # touch Ballista or this workflow.
 on:
@@ -86,6 +87,14 @@ jobs:
           export KUBECONFIG="$HOME/.kube/config"
           export K8S_MASTER="k8s://$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
           uv run --with "pyiceberg[pyarrow]==0.9.1" python packages/ballista/e2e/run_e2e.py
+
+      - name: Run the TPC-H lab at SF0.1 (s3:// Parquet input via S3A, DuckDB vs Spark)
+        run: |
+          export KUBECONFIG="$HOME/.kube/config"
+          export K8S_MASTER="k8s://$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          kubectl apply -f packages/ballista/lab/hadoop-conf.yaml
+          uv run --with "pyiceberg[pyarrow]==0.9.1" python packages/ballista/lab/run_lab.py \
+            --sf 0.1 --work "$RUNNER_TEMP/lab" --image "$IMAGE" --executors 1 --executor-memory 1g
 
       - name: Diagnostics
         if: failure()

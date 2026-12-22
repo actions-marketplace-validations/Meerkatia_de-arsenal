@@ -16,6 +16,10 @@ FROM python:3.11-slim-bookworm
 ARG ICEBERG_VERSION=1.6.1
 ARG SCALA_BINARY=2.12
 ARG SPARK_MINOR=3.5
+# Parquet inputs (s3://...) are read through Hadoop's S3A connector. Spark 3.5.x
+# ships Hadoop 3.3.4 client jars but not hadoop-aws, so add the matching pair.
+ARG HADOOP_VERSION=3.3.4
+ARG AWS_SDK_BUNDLE_VERSION=1.12.262
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -37,7 +41,11 @@ RUN ln -s "$(ls /opt/spark/python/lib/py4j-*-src.zip)" /opt/spark/python/lib/py4
     && curl -fsSLo "/opt/spark/jars/iceberg-spark-runtime-${SPARK_MINOR}_${SCALA_BINARY}-${ICEBERG_VERSION}.jar" \
         "${maven}/iceberg-spark-runtime-${SPARK_MINOR}_${SCALA_BINARY}/${ICEBERG_VERSION}/iceberg-spark-runtime-${SPARK_MINOR}_${SCALA_BINARY}-${ICEBERG_VERSION}.jar" \
     && curl -fsSLo "/opt/spark/jars/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
-        "${maven}/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar"
+        "${maven}/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
+    && curl -fsSLo "/opt/spark/jars/hadoop-aws-${HADOOP_VERSION}.jar" \
+        "https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/${HADOOP_VERSION}/hadoop-aws-${HADOOP_VERSION}.jar" \
+    && curl -fsSLo "/opt/spark/jars/aws-java-sdk-bundle-${AWS_SDK_BUNDLE_VERSION}.jar" \
+        "https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_BUNDLE_VERSION}/aws-java-sdk-bundle-${AWS_SDK_BUNDLE_VERSION}.jar"
 
 COPY wheels/ /tmp/wheels/
 RUN pip install --no-cache-dir --find-links /tmp/wheels "de-ballista[object-store]" \

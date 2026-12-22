@@ -1,0 +1,21 @@
+# The lab's portable transform: the row-level half of TPC-H Q1 (pricing summary).
+# run_lab.py fills in input/output: local Parquet for DuckDB, s3:// Parquet in
+# and an Iceberg table out for Spark on Kubernetes. Steps stay identical.
+name: tpch_lineitem_priced
+input: ./placeholder
+steps:
+  - filter: "l_shipdate <= DATE '1998-09-02'"
+  - derive:
+      disc_price: "l_extendedprice * (1 - l_discount)"
+      charge: "l_extendedprice * (1 - l_discount) * (1 + l_tax)"
+  - select:
+      - l_orderkey
+      - l_linenumber
+      - l_returnflag
+      - l_linestatus
+      - l_quantity
+      - l_extendedprice
+      - l_discount
+      - disc_price
+      - charge
+output: ./placeholder
