@@ -104,11 +104,20 @@ The agent writes the specs, runs them and reports in row counts. Other agents:
   real-data bugs that once ended in "success" are now tests.
 - **Nothing hidden.** Specs are plain YAML, `gladius compile` prints the DuckDB SQL a
   transform will run, and every output is an ordinary file in your working directory.
+- **Streams too (1.6.0).** Hasta reads a Kafka or Redpanda topic in microbatches and keeps the
+  offsets in its own checkpoint, moved only after the batch is written. On a real Redpanda
+  broker, 20,000 orders went through eight crashes between the write and the checkpoint while a
+  producer kept writing, and each arrived exactly once (`pip install "de-hasta[kafka]"`,
+  [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **Same YAML on Spark.** The [local lab](docs/local-lab.md) runs one transform on DuckDB and on
+  Spark on Kubernetes over TPC-H data and compares the answers. At 59M rows, DuckDB took 10.1 s
+  and Spark 104.7 s on one 4 vCPU machine, and TPC-H Q1 matched on every group.
 - **Fast on a laptop.** 9.55M rows loaded in 4.0 s and 19.7M rows transformed in 6 s on a
   4 vCPU machine.
 
 What is and is not guaranteed, per sink and per tool, is in [docs/08-limits.md](docs/08-limits.md).
-It is a single-node tool, and there is no comparison with other tools yet.
+The core runs on one machine. Ballista runs the same transform on Spark on Kubernetes when the
+data outgrows it, and there is no comparison with other tools yet.
 
 ## Four ways to use it
 

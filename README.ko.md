@@ -99,10 +99,18 @@ Codex를 재시작한다. 두 에이전트 모두 다음과 같이 요청할 수
   지금 테스트로 남아 있다.
 - **숨기는 게 없다.** 스펙은 평범한 YAML이고, `gladius compile`이 변환이 실행할 DuckDB SQL을
   출력하며, 모든 결과는 작업 디렉터리의 일반 파일이다.
+- **스트림도 읽는다 (1.6.0).** Hasta가 Kafka나 Redpanda 토픽을 마이크로배치로 읽고, offset은
+  batch를 다 쓴 뒤에만 자기 체크포인트에 옮긴다. 실제 Redpanda 브로커에서 프로듀서가 계속 쓰는
+  동안 쓰기와 체크포인트 사이에서 8번 죽였는데, 주문 20,000건이 모두 정확히 한 번씩 들어왔다
+  (`pip install "de-hasta[kafka]"`, [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **같은 YAML을 Spark에서도.** [로컬 랩](docs/local-lab.ko.md)은 TPC-H 데이터로 같은 변환을 DuckDB와
+  Spark on Kubernetes에서 돌려 답을 비교한다. 4 vCPU 머신 한 대, 5,914만 행에서 DuckDB 10.1초,
+  Spark 104.7초였고 TPC-H Q1은 모든 그룹이 같았다.
 - **노트북에서도 빠르다.** 4 vCPU 머신에서 955만 행을 4.0초에 적재하고, 1,970만 행을 6초에 변환했다.
 
 sink별·도구별로 무엇을 보장하고 무엇을 보장하지 않는지는 [docs/08-limits.md](docs/08-limits.md)에
-있다. 단일 노드 도구이고, 다른 도구와의 비교는 아직 없다.
+있다. 기본은 컴퓨터 한 대에서 돈다. 데이터가 한 대를 넘으면 Ballista가 같은 변환을 Spark on Kubernetes에서
+돌린다. 다른 도구와의 비교는 아직 없다.
 
 ## 쓰는 방법 네 가지
 
