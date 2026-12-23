@@ -1,3 +1,30 @@
+# v1.6.0 마이너 릴리스 절차
+
+Hasta가 Kafka와 Redpanda 토픽을 읽는다(`pip install "de-hasta[kafka]"`). 오프셋은 컨슈머 그룹이 아니라 스트림
+체크포인트에 남고, 싱크에 쓴 뒤에만 앞으로 간다. 쓰고 커밋하지 못한 배치는 기록된 오프셋 그대로 다시 읽는다(#155).
+Ballista 워커 이미지에 `hadoop-aws`가 들어가 `s3://` Parquet 입력이 Spark에서 돈다. kind + MinIO + Iceberg REST +
+Spark on Kubernetes를 한 PC에 띄워 TPC-H로 DuckDB와 Spark 결과를 맞춰 보는 로컬 실습이 생겼다(#154,
+[docs/local-lab.md](local-lab.md)). 내역은 [CHANGELOG](../CHANGELOG.md).
+
+**minor인 이유**: Hasta에 새 소스 타입과 선택 의존성(`kafka` extra)이 더해지고 기존 스펙·명령·출력은 그대로다.
+패키지를 함께 올리는 규칙에 따라 교차 핀을 `>=1.6,<1.7`로 옮긴다. 신규 PyPI 프로젝트 없음. Action의 libra 기본
+범위(`>=1.1.0,<2`)는 그대로 둔다.
+
+**Claude 플러그인 폴더는 그대로 둔다**: `plugins/de-arsenal/`과 생성본 `skills/de-arsenal/`은 디렉터리 잠금
+(`scripts/directory-plugin.sha256`) 대상이라 1.5.2 표기와 "Kafka 없음" 문구를 이번에 바꾸지 않는다. 바꾸면 새 디렉터리
+버전이 되어 심사를 다시 받는다. 다음 디렉터리 버전을 낼 때 함께 고친다.
+
+1. 이 PR CI green → `main` 머지
+2. `main`에서 검증: 아래 1.0.0 절차의 2번과 같다. 기대값은 "16 packages at v1.6.0", 산출물 32개.
+3. 태그 `v1.6.0` 게시: GitHub 웹 Releases → Draft a new release → 태그 `v1.6.0` 새로 만들기, target `main`
+   → Generate release notes → Publish
+4. 게시 확인: 16개 패키지의 `https://pypi.org/pypi/<name>/1.6.0/json`이 모두 `200`.
+5. 수동 점검 (PyPI에서 설치한 1.6.0으로)
+   - [ ] `pip install "de-hasta[kafka]"`가 `confluent-kafka`를 함께 설치한다.
+   - [ ] `examples/hasta/kafka-orders.yaml`이 Redpanda 토픽을 끝까지 읽고, 다시 돌리면 새 행 없이 끝난다.
+
+---
+
 # v1.5.2 패치 릴리스 절차
 
 저장소를 GitHub 조직 Meerkatia로 옮긴 뒤 처음 하는 릴리스다. 16개 패키지의 PyPI 링크(Homepage, Repository,

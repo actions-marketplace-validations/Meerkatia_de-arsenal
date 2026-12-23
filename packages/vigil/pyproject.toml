@@ -1,13 +1,13 @@
 [project]
 name = "de-vigil"
-version = "1.5.2"
+version = "1.6.0"
 description = "Vigil — run detection rules over normalized security logs and report coverage gaps"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "arsenal-core>=1.5,<1.6",
+    "arsenal-core>=1.6,<1.7",
     "duckdb>=1.0",
     "pyarrow>=17",
     "pydantic>=2",

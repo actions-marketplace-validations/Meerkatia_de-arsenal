@@ -7,7 +7,7 @@ body:
     attributes:
       label: Package and version
       description: Output of the CLI's `--version`, or `pip show <package>`.
-      placeholder: de-arsenal 1.5.2
+      placeholder: de-arsenal 1.6.0
     validations:
       required: true
   - type: textarea

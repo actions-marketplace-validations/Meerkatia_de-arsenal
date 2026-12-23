@@ -239,7 +239,7 @@ every PR that changes a SQL file, and updates the comment on later pushes:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.5.2
+- uses: Meerkatia/de-arsenal@v1.6.0
   with:
     sql: models/orders.sql
     key: o_orderkey

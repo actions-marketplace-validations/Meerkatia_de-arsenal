@@ -1,14 +1,14 @@
 [project]
 name = "de-ballista"
-version = "1.5.2"
+version = "1.6.0"
 description = "Ballista — capability-gated remote execution lifecycle for Gladius plans"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "arsenal-core>=1.5,<1.6",
-    "de-gladius>=1.5,<1.6",
+    "arsenal-core>=1.6,<1.7",
+    "de-gladius>=1.6,<1.7",
     "pydantic>=2.7",
     "pyyaml>=6",
     "typer>=0.12",
