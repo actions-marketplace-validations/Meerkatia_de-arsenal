@@ -1,0 +1,35 @@
+# Hasta: the seoul.market_prices topic (생필품 농수축산물 가격, a daily snapshot, one record per
+# market and item) into lab.seoul.market_prices_raw. The API record stays whole in `payload`.
+#
+#   ./lab.sh stream prices      # what lab.sh runs: hasta run streams/prices.yaml --max-batches 20
+#
+# Offsets live in Hasta's checkpoint. Each batch is one Iceberg snapshot tagged with the
+# batch id: a runner killed after the commit replays the batch and the sink skips it.
+name: seoul-prices
+state_dir: ${LAB_STATE_DIR}
+source:
+  type: kafka
+  bootstrap_servers: ${KAFKA_BOOTSTRAP}
+  topic: seoul.market_prices
+  start: earliest
+  value_format: json
+stream:
+  name: market_prices
+  poll_interval_seconds: 1
+  batch:
+    max_records: 5000
+    max_bytes: 16000000
+    max_wait_seconds: 2
+contract:
+  on_violation: quarantine
+  allow_extra: true
+  columns:
+    - {name: record_id, type: string, nullable: false}
+    - {name: payload, type: string, nullable: false}
+    - {name: observed_at_ms, type: int64, nullable: false}
+sink:
+  type: iceberg
+  table: seoul.market_prices_raw
+  # Catalog `lab` comes from PYICEBERG_CATALOG__LAB__* variables, which ./lab.sh sets for the
+  # local catalog or for R2 Data Catalog. Nothing secret is written here.
+  catalog: {name: lab}

@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from arsenal_core.errors import ArsenalError, FatalError
+from arsenal_core.fons import DATABASE_KINDS, FONS_BINARY_KINDS
 from arsenal_core.version import version_callback
 from libra import __version__
 from libra.attribution import attribute
@@ -80,7 +81,11 @@ def diff(
         str | None,
         typer.Option(
             "--source",
-            help="A fons source to run both queries against (postgres, mysql, sqlite, duckdb).",
+            help=(
+                "A fons source to run both queries against, in place of --engine and --database: "
+                + ", ".join(DATABASE_KINDS + FONS_BINARY_KINDS)
+                + "."
+            ),
         ),
     ] = None,
     where: Annotated[

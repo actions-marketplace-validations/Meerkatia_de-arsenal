@@ -247,6 +247,45 @@
       "title": "EventTimeSpec",
       "type": "object"
     },
+    "IcebergSinkSpec": {
+      "additionalProperties": false,
+      "description": "Apache Iceberg sink (experimental), written with pyiceberg.\n\nTrino, Spark, Athena and Snowflake read the same table through the catalog.",
+      "properties": {
+        "type": {
+          "const": "iceberg",
+          "title": "Type",
+          "type": "string"
+        },
+        "catalog": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "pyiceberg catalog properties, e.g. `{type: rest, uri: https://..., warehouse: s3://bucket/wh}` or `{type: glue}`. Put secrets in `${ENV_VAR}`. An optional `name` sets the catalog name (default `arsenal`), which a SQL catalog records.",
+          "title": "Catalog",
+          "type": "object"
+        },
+        "table": {
+          "description": "`namespace.table`.",
+          "title": "Table",
+          "type": "string"
+        },
+        "merge_key": {
+          "description": "With keys: rows are upserted on them. Without: batches are appended, and a batch that was already committed (same unit) is not appended again.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Merge Key",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "catalog",
+        "table"
+      ],
+      "title": "IcebergSinkSpec",
+      "type": "object"
+    },
     "KafkaSourceSpec": {
       "additionalProperties": false,
       "description": "A Kafka (or Redpanda) topic read in microbatches.\n\nHasta owns the offsets: they live in its checkpoint, never in a consumer\ngroup, so a batch and its offsets commit together and a crashed batch is\nre-read over exactly the same offset range.",
@@ -678,6 +717,7 @@
       "discriminator": {
         "mapping": {
           "duckdb": "#/$defs/DuckDBSinkSpec",
+          "iceberg": "#/$defs/IcebergSinkSpec",
           "parquet": "#/$defs/ParquetSinkSpec",
           "postgres": "#/$defs/PostgresSinkSpec"
         },
@@ -692,6 +732,9 @@
         },
         {
           "$ref": "#/$defs/PostgresSinkSpec"
+        },
+        {
+          "$ref": "#/$defs/IcebergSinkSpec"
         }
       ],
       "title": "Sink"

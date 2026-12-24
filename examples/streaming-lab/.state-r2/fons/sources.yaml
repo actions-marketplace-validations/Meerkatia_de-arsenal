@@ -1,0 +1,8 @@
+version: 1
+sources:
+    lab:
+        kind: iceberg
+        url: iceberg://catalog.cloudflarestorage.com/679c2bff42e58ea34b651effe395d777/seoul-lake?warehouse=679c2bff42e58ea34b651effe395d777_seoul-lake&token=${R2_CATALOG_TOKEN}&data=s3://seoul-lake/
+    spark:
+        kind: spark
+        url: spark://localhost:15002

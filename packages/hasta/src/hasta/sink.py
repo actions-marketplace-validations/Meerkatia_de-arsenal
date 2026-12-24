@@ -8,11 +8,12 @@ from pathlib import Path
 import pyarrow as pa
 
 from arsenal_core.execution import ArtifactRef, OutputProof, SinkCapabilities, canonical_hash
-from arsenal_core.spec.models import SinkSpec
 from arsenal_core.state import UnitSpec
 from hasta.model import CommittedBatch
+from hasta.spec import StreamSinkSpec
 from pugio.sinks import build_sink
 from pugio.sinks.base import Sink
+from pugio.sinks.contracts import ICEBERG_CAPABILITIES
 
 
 def _record_batch(table: pa.Table) -> pa.RecordBatch:
@@ -34,13 +35,13 @@ def _schema_hash(table: pa.Table) -> str:
 class PugioStreamingSink:
     """Give Pugio's established idempotent sinks a stream batch identity."""
 
-    def __init__(self, spec: SinkSpec, *, sink: Sink | None = None) -> None:
+    def __init__(self, spec: StreamSinkSpec, *, sink: Sink | None = None) -> None:
         self._spec = spec
         self._sink = sink or build_sink(spec)
         self.capabilities = self._capabilities(spec)
 
     @staticmethod
-    def _capabilities(spec: SinkSpec) -> SinkCapabilities:
+    def _capabilities(spec: StreamSinkSpec) -> SinkCapabilities:
         if spec.type == "parquet":
             # Local deterministic files use temp + rename. Raw object stores do
             # not advertise atomic multi-writer publish in stream v1.
@@ -52,6 +53,10 @@ class PugioStreamingSink:
                 atomic_publish=True,
                 delete_apply=True,
             )
+        if spec.type == "iceberg":
+            # One snapshot per batch, tagged with the batch id: a replayed batch is
+            # skipped (append) or upserted again to the same rows (merge_key).
+            return ICEBERG_CAPABILITIES
         raise AssertionError(f"unknown sink type: {spec.type}")  # pragma: no cover
 
     def write_batch(self, batch: CommittedBatch, table: pa.Table) -> OutputProof:
@@ -80,4 +85,6 @@ class PugioStreamingSink:
             return ArtifactRef(uri=self._spec.path, format="parquet")
         if self._spec.type == "duckdb":
             return ArtifactRef(uri=str(Path(self._spec.path)), format="duckdb")
+        if self._spec.type == "iceberg":
+            return ArtifactRef(uri=f"iceberg:{self._spec.table}", format="iceberg")
         return ArtifactRef(uri=f"postgres:{self._spec.table}", format="postgres")

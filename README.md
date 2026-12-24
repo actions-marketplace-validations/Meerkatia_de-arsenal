@@ -109,6 +109,11 @@ The agent writes the specs, runs them and reports in row counts. Other agents:
   broker, 20,000 orders went through eight crashes between the write and the checkpoint while a
   producer kept writing, and each arrived exactly once (`pip install "de-hasta[kafka]"`,
   [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **Streams into Iceberg (1.7.0).** Hasta writes each batch as one Iceberg snapshot tagged with
+  its batch id, so a batch replayed after a crash is not appended twice (`pip install "de-hasta[iceberg]"`).
+  The [streaming lab](docs/streaming-lab.md) runs Seoul public feeds through Redpanda, Hasta and
+  Iceberg (local, or Cloudflare R2 Data Catalog) into Spark SQL, then checks through fons that every
+  message landed once and that Spark and DuckDB give the same answer on the same SQL file.
 - **Same YAML on Spark.** The [local lab](docs/local-lab.md) runs one transform on DuckDB and on
   Spark on Kubernetes over TPC-H data and compares the answers. At 59M rows, DuckDB took 10.1 s
   and Spark 104.7 s on one 4 vCPU machine, and TPC-H Q1 matched on every group.
@@ -248,7 +253,7 @@ every PR that changes a SQL file, and updates the comment on later pushes:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.6.0
+- uses: Meerkatia/de-arsenal@v1.7.0
   with:
     sql: models/orders.sql
     key: o_orderkey
@@ -488,6 +493,7 @@ was verified are in [docs/real-data.md](docs/real-data.md).
 | [docs/real-data.md](docs/real-data.md) | The eight real-data experiments, the bugs they found, how each sink was verified |
 | [docs/11-real-data-experiments.md](docs/11-real-data-experiments.md) · [experiments/](experiments/real-data/README.md) | Results on real APIs and data (GitHub, GitLab, airports CSV, NYC taxi), bugs found, limits confirmed |
 | [docs/local-lab.md](docs/local-lab.md) | One-machine lab: kind + MinIO + Iceberg + Spark on Kubernetes over TPC-H, DuckDB vs Spark answers and timings |
+| [docs/streaming-lab.md](docs/streaming-lab.md) | Streaming lab: Seoul feeds → Redpanda → Hasta → Iceberg (local or R2) → Spark SQL, checked through fons; optional Databricks load |
 | [examples/real-world/](examples/real-world/) | Specs for GitHub, Notion, Slack, Stripe and data.go.kr; the Cloudflare D1 snapshot exporter |
 | [examples/deploy/](examples/deploy/README.md) | Running on a schedule with cron, GitHub Actions or a container |
 | [CHANGELOG.md](CHANGELOG.md) · [upgrade to 0.9](docs/upgrade-0.9.md) | What changed and how to upgrade |

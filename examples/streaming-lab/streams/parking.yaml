@@ -1,0 +1,35 @@
+# Hasta: the seoul.parking_status topic (시영주차장 실시간 주차대수, one record per car park
+# and poll) into lab.seoul.parking_status_raw. The API record stays whole in `payload`.
+#
+#   ./lab.sh stream parking      # what lab.sh runs: hasta run streams/parking.yaml --max-batches 20
+#
+# Offsets live in Hasta's checkpoint. Each batch is one Iceberg snapshot tagged with the
+# batch id: a runner killed after the commit replays the batch and the sink skips it.
+name: seoul-parking
+state_dir: ${LAB_STATE_DIR}
+source:
+  type: kafka
+  bootstrap_servers: ${KAFKA_BOOTSTRAP}
+  topic: seoul.parking_status
+  start: earliest
+  value_format: json
+stream:
+  name: parking_status
+  poll_interval_seconds: 1
+  batch:
+    max_records: 5000
+    max_bytes: 16000000
+    max_wait_seconds: 2
+contract:
+  on_violation: quarantine
+  allow_extra: true
+  columns:
+    - {name: parking_id, type: string, nullable: false}
+    - {name: payload, type: string, nullable: false}
+    - {name: observed_at_ms, type: int64, nullable: false}
+sink:
+  type: iceberg
+  table: seoul.parking_status_raw
+  # Catalog `lab` comes from PYICEBERG_CATALOG__LAB__* variables, which ./lab.sh sets for the
+  # local catalog or for R2 Data Catalog. Nothing secret is written here.
+  catalog: {name: lab}

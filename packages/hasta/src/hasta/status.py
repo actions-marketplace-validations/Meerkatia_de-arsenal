@@ -106,4 +106,6 @@ def sink_target(spec: StreamSpec) -> str:
         return f"{sink['path']}#{sink['table']}"
     if spec.sink.type == "postgres":
         return f"${sink['dsn_env']}#{sink['table']}"  # env var name, never the DSN
+    if spec.sink.type == "iceberg":
+        return f"iceberg:{sink['table']}"  # catalog properties may hold secrets
     return str(sink["path"])

@@ -13,7 +13,7 @@ Top-level Hasta YAML model, deliberately separate from batch PipelineSpec.
 |---|---|---|---|---|
 | `name` | string | Yes |  |  |
 | `source` | RestPollSourceSpec \| KafkaSourceSpec \| DatabaseOutboxSourceSpec \| TableCursorSourceSpec | Yes |  |  |
-| `sink` | ParquetSinkSpec \| DuckDBSinkSpec \| PostgresSinkSpec | Yes |  |  |
+| `sink` | ParquetSinkSpec \| DuckDBSinkSpec \| PostgresSinkSpec \| IcebergSinkSpec | Yes |  |  |
 | `stream` | StreamSettings | Yes |  |  |
 | `state_dir` | string | No | `".arsenal"` |  |
 | `validate` | ValidateSpec \| null | No | `null` |  |
@@ -87,6 +87,19 @@ DuckDB 파일 싱크 (M2) — temp 테이블 → MERGE로 멱등 upsert.
 | `field` | string | Yes |  |  |
 | `allowed_lateness` | string | No | `"PT0S"` |  |
 | `on_late` | "drop" \| "quarantine" \| "append" | No | `"quarantine"` |  |
+
+## IcebergSinkSpec
+
+Apache Iceberg sink (experimental), written with pyiceberg.
+
+Trino, Spark, Athena and Snowflake read the same table through the catalog.
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `type` | "iceberg" | Yes |  |  |
+| `catalog` | object<string, string> | Yes |  | pyiceberg catalog properties, e.g. `{type: rest, uri: https://..., warehouse: s3://bucket/wh}` or `{type: glue}`. Put secrets in `${ENV_VAR}`. An optional `name` sets the catalog name (default `arsenal`), which a SQL catalog records. |
+| `table` | string | Yes |  | `namespace.table`. |
+| `merge_key` | array of string | No |  | With keys: rows are upserted on them. Without: batches are appended, and a batch that was already committed (same unit) is not appended again. |
 
 ## KafkaSourceSpec
 

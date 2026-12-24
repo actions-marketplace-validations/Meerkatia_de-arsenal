@@ -7,7 +7,14 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from arsenal_core.spec.models import ContractSpec, SinkSpec, ValidateSpec
+from arsenal_core.spec.models import (
+    ContractSpec,
+    DuckDBSinkSpec,
+    IcebergSinkSpec,
+    ParquetSinkSpec,
+    PostgresSinkSpec,
+    ValidateSpec,
+)
 from hasta.model import BatchLimits
 
 
@@ -236,12 +243,20 @@ class StreamSettings(_Frozen):
     checkpoint: CheckpointSpec = Field(default_factory=CheckpointSpec)
 
 
+# Sinks a stream can write to: the shared ones, and Iceberg, which commits each batch
+# as one snapshot tagged with the batch id, so a replayed batch is not appended twice.
+StreamSinkSpec = Annotated[
+    ParquetSinkSpec | DuckDBSinkSpec | PostgresSinkSpec | IcebergSinkSpec,
+    Field(discriminator="type"),
+]
+
+
 class StreamSpec(_Frozen):
     """Top-level Hasta YAML model, deliberately separate from batch PipelineSpec."""
 
     name: str
     source: StreamSourceSpec
-    sink: SinkSpec
+    sink: StreamSinkSpec
     stream: StreamSettings
     state_dir: str = ".arsenal"
     validation: ValidateSpec | None = Field(default=None, alias="validate")
@@ -262,8 +277,11 @@ class StreamSpec(_Frozen):
 
     @model_validator(mode="after")
     def _outbox_requires_cdc_capable_sink(self) -> StreamSpec:
-        if self.source.type == "database_outbox" and self.sink.type == "parquet":
-            raise ValueError("database_outbox requires a transactional CDC sink, not parquet")
+        if self.source.type == "database_outbox" and self.sink.type not in {"duckdb", "postgres"}:
+            raise ValueError(
+                f"database_outbox requires a transactional CDC sink (duckdb or postgres), "
+                f"not {self.sink.type}"
+            )
         return self
 
     def revision_payload(self) -> dict[str, Any]:
@@ -290,4 +308,10 @@ class StreamSpec(_Frozen):
                 "sasl_password_env",
             ):
                 source.pop(key, None)
+        sink = cast(dict[str, Any], payload["sink"])
+        if sink.get("type") == "iceberg":
+            # Catalog properties hold tokens and endpoints (with ${VAR} already filled
+            # in). A rotated token must not give an uncommitted batch a new identity:
+            # the table and its merge key say what the output is.
+            sink.pop("catalog", None)
         return payload

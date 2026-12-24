@@ -315,7 +315,7 @@ def run(
     builder = Builder(engine.dialect, before, after)
     has_key = bool(key)
     report = Report(
-        engine=engine.dialect,
+        engine=getattr(engine, "label", engine.dialect),
         verified=engine.verified,
         before_label=labels[0],
         after_label=labels[1],

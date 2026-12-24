@@ -103,6 +103,10 @@ Codex를 재시작한다. 두 에이전트 모두 다음과 같이 요청할 수
   batch를 다 쓴 뒤에만 자기 체크포인트에 옮긴다. 실제 Redpanda 브로커에서 프로듀서가 계속 쓰는
   동안 쓰기와 체크포인트 사이에서 8번 죽였는데, 주문 20,000건이 모두 정확히 한 번씩 들어왔다
   (`pip install "de-hasta[kafka]"`, [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **스트림을 Iceberg로 (1.7.0).** Hasta가 배치마다 배치 id를 단 Iceberg 스냅샷 하나를 쓴다. 죽은 뒤 다시
+  돌린 배치는 두 번 붙지 않는다(`pip install "de-hasta[iceberg]"`). [스트리밍 랩](docs/streaming-lab.ko.md)은
+  서울시 공공 데이터를 Redpanda, Hasta, Iceberg(로컬 또는 Cloudflare R2 Data Catalog)를 거쳐 Spark SQL까지
+  흘리고, 메시지가 모두 한 번씩 들어왔는지와 같은 SQL 파일에서 Spark와 DuckDB 답이 같은지 fons로 확인한다.
 - **같은 YAML을 Spark에서도.** [로컬 랩](docs/local-lab.ko.md)은 TPC-H 데이터로 같은 변환을 DuckDB와
   Spark on Kubernetes에서 돌려 답을 비교한다. 4 vCPU 머신 한 대, 5,914만 행에서 DuckDB 10.1초,
   Spark 104.7초였고 TPC-H Q1은 모든 그룹이 같았다.
@@ -237,7 +241,7 @@ push 때 같은 댓글을 고친다.
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.6.0
+- uses: Meerkatia/de-arsenal@v1.7.0
   with:
     sql: models/orders.sql
     key: o_orderkey
@@ -461,6 +465,7 @@ TPC-H 6,000만 행을 DuckDB와 Spark에 각각 통과시켜 답을 비교한다
 | [docs/real-data.ko.md](docs/real-data.ko.md) | 실데이터 실험 8개, 거기서 찾은 버그, sink별 검증 수준 |
 | [docs/11-real-data-experiments.md](docs/11-real-data-experiments.md) · [experiments/](experiments/real-data/README.md) | 실제 API·데이터(GitHub, GitLab, 공항 CSV, NYC 택시) 실험 결과, 찾은 버그와 확인한 한계 |
 | [docs/local-lab.ko.md](docs/local-lab.ko.md) | PC 한 대 랩: kind + MinIO + Iceberg + Spark on Kubernetes로 TPC-H를 돌려 DuckDB와 답·시간 비교 |
+| [docs/streaming-lab.ko.md](docs/streaming-lab.ko.md) | 스트리밍 랩: 서울시 피드 → Redpanda → Hasta → Iceberg(로컬 또는 R2) → Spark SQL, fons로 확인, Databricks 적재(선택) |
 | [examples/real-world/](examples/real-world/) | GitHub, Notion, Slack, Stripe, 공공데이터포털 수집 스펙과 Cloudflare D1 스냅샷 내보내기 |
 | [examples/deploy/](examples/deploy/README.md) | cron, GitHub Actions, 컨테이너로 주기 실행 |
 | [CHANGELOG.md](CHANGELOG.md) · [0.9 업그레이드](docs/upgrade-0.9.md) | 변경 내역과 업그레이드 방법 |

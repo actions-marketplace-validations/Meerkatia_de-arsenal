@@ -65,6 +65,35 @@ How it differs from a consumer group:
   in `sasl_username_env` / `sasl_password_env`; `properties` refuses keys that
   look like secrets.
 
+
+## Iceberg sink
+
+`pip install "de-hasta[iceberg]"` lets a stream write straight to an Apache Iceberg
+table (pyiceberg; any catalog it reads: REST such as Cloudflare R2 Data Catalog,
+SQL, Glue). Each batch is one snapshot tagged with the batch id. A runner that dies
+after the snapshot and before its checkpoint replays the batch under the same id,
+and the sink sees the id in the table's history and does not append it again; with
+`merge_key` the batch is upserted instead.
+
+```yaml
+sink:
+  type: iceberg
+  table: seoul.bike_status
+  catalog:
+    type: rest
+    uri: https://catalog.cloudflarestorage.com/<account>/<bucket>
+    warehouse: <account>_<bucket>
+    token: ${R2_CATALOG_TOKEN}
+```
+
+Catalog properties (tokens, endpoints) are not part of the stream revision, so
+rotating a token or moving the catalog keeps batch identities. Expiring snapshots
+removes the record of which batches were appended: for a long-lived append table,
+keep snapshots longer than a crashed runner can stay down, or use a `merge_key`.
+fons reads the table through the same catalog (`iceberg://` source).
+Kafka into Iceberg through crashing runners is tested against Redpanda
+(`tests/test_kafka_redpanda.py`).
+
 ## Operating a stream
 
 | Command | What it does |
@@ -77,7 +106,7 @@ How it differs from a consumer group:
 A reset keeps the batch ledger for audit and gives every replayed batch a new
 identity, so the replay is written again. A Parquet sink appends files: clear
 its output first if you do not want both copies. DuckDB/Postgres sinks upsert
-by `merge_key`.
+by `merge_key`; an Iceberg sink without one appends the replay as new snapshots.
 
 ### Guarantees
 
@@ -100,4 +129,4 @@ events through 12 crashing runners arrive exactly once
 - One runner per stream (single-host SQLite lease); no daemon supervision.
 - Kafka: one topic per stream, JSON objects or raw text values (no Avro or
   Protobuf schema registry), read_committed isolation. A Parquet sink appends;
-  for current-state tables use a DuckDB or Postgres sink with a `merge_key`.
+  for current-state tables use a DuckDB, Postgres or Iceberg sink with a `merge_key`.

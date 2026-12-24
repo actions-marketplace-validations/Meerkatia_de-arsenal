@@ -1,3 +1,32 @@
+# v1.7.0 마이너 릴리스 절차
+
+Hasta가 Apache Iceberg 테이블에 바로 쓴다(`sink: {type: iceberg}`, `pip install "de-hasta[iceberg]"`). 배치마다
+배치 id를 단 스냅샷 하나를 쓰므로 죽은 뒤 다시 돌린 배치가 두 번 붙지 않는다. Libra `--source`가 fons `iceberg`
+소스를 받는다(fons 0.7.0 이상). 서울시 공공 데이터 → Redpanda → Hasta → Iceberg(로컬 또는 R2 Data Catalog) →
+Spark SQL → fons 확인, Databricks 적재까지 도는 스트리밍 랩이 생겼다(#159, [docs/streaming-lab.md](streaming-lab.md)).
+`libra diff --help`가 fons 종류를 모두 보이고 Hasta가 배치 전체가 null인 JSON 필드에서 멈추지 않는다(#158, #159).
+내역은 [CHANGELOG](../CHANGELOG.md).
+
+**minor인 이유**: Hasta에 새 싱크 타입과 선택 의존성(`iceberg` extra)이, Libra에 소스 종류가 더해지고 기존 스펙·명령·
+출력은 그대로다. 교차 핀을 `>=1.7,<1.8`로 옮긴다. 신규 PyPI 프로젝트 없음. Action의 libra 기본 범위(`>=1.1.0,<2`)는
+그대로 둔다.
+
+**fons 먼저**: Libra의 iceberg 소스와 스트리밍 랩은 fons 0.7.0(`iceberg` 종류)이 필요하다. fons v0.7.0을 먼저 게시한다.
+
+**Claude 플러그인 폴더는 그대로 둔다**: `plugins/de-arsenal/`과 생성본 `skills/de-arsenal/`은 디렉터리 잠금 대상이라
+이번에도 바꾸지 않는다.
+
+1. 이 PR CI green → `main` 머지
+2. `main`에서 검증: 아래 1.0.0 절차의 2번과 같다. 기대값은 "16 packages at v1.7.0", 산출물 32개.
+3. 태그 `v1.7.0` 게시: GitHub 웹 Releases → Draft a new release → 태그 `v1.7.0` 새로 만들기, target `main`
+   → Generate release notes → Publish
+4. 게시 확인: 16개 패키지의 `https://pypi.org/pypi/<name>/1.7.0/json`이 모두 `200`.
+5. 수동 점검 (PyPI에서 설치한 1.7.0으로)
+   - [ ] `pip install "de-hasta[iceberg]"`가 `pyiceberg`를 함께 설치한다.
+   - [ ] `examples/streaming-lab`에서 `./lab.sh all`이 끝까지 돈다(fons 0.7.0 바이너리로).
+
+---
+
 # v1.6.0 마이너 릴리스 절차
 
 Hasta가 Kafka와 Redpanda 토픽을 읽는다(`pip install "de-hasta[kafka]"`). 오프셋은 컨슈머 그룹이 아니라 스트림

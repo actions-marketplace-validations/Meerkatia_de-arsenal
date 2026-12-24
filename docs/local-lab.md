@@ -19,7 +19,7 @@ DuckDB.
 | Table format | Iceberg REST catalog | Glue, Polaris, Unity | One Iceberg snapshot per Ballista run, tagged with the run id. |
 | Large public data | NYC TLC trips | — | 19.7M NYC taxi rows in the [real-data experiments](11-real-data-experiments.md). |
 | Benchmark data | TPC-H, TPC-DS generators | — | This lab: TPC-H `lineitem` at any scale factor with `tpchgen-cli`. |
-| Streaming ingest | Kafka (KRaft), Redpanda | Confluent, Kinesis | Hasta streams Kafka/Redpanda topics, REST cursor APIs and a Postgres outbox in microbatches, with offsets in its own checkpoint ([Hasta README](../packages/hasta/README.md#kafka-and-redpanda)). |
+| Streaming ingest | Kafka (KRaft), Redpanda | Confluent, Kinesis | Hasta streams Kafka/Redpanda topics, REST cursor APIs and a Postgres outbox in microbatches, with offsets in its own checkpoint ([Hasta README](../packages/hasta/README.md#kafka-and-redpanda)). The [streaming lab](streaming-lab.md) runs a Seoul bike feed through Redpanda and Hasta into Iceberg, then Spark. |
 | Local LLM | Ollama, llama.cpp, vLLM | Commercial APIs | Augur: `AUGUR_LOCAL_BASE_URL=http://localhost:11434/v1` points it at Ollama. |
 | Vector database | Qdrant, Milvus | Pinecone | Out of scope. |
 

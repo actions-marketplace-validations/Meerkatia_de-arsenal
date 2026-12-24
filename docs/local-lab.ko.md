@@ -18,7 +18,7 @@ PC 한 대로 데이터 엔지니어링을 연습하는 가이드는 대개 같�
 | 테이블 포맷 | Iceberg REST 카탈로그 | Glue, Polaris, Unity | Ballista run 하나당 run id 태그가 붙은 Iceberg 스냅샷 하나. |
 | 공개 대용량 데이터 | NYC 택시 | — | [실데이터 실험](11-real-data-experiments.md)에서 NYC 택시 1,970만 행. |
 | 벤치마크 데이터 | TPC-H, TPC-DS 생성기 | — | 이 랩: `tpchgen-cli`로 원하는 scale factor의 TPC-H `lineitem`. |
-| 스트리밍 수집 | Kafka(KRaft), Redpanda | Confluent, Kinesis | Hasta가 Kafka/Redpanda 토픽, REST cursor API, Postgres outbox를 마이크로배치로 읽는다. offset은 Hasta 체크포인트에 둔다([Hasta README](../packages/hasta/README.md#kafka-and-redpanda)). |
+| 스트리밍 수집 | Kafka(KRaft), Redpanda | Confluent, Kinesis | Hasta가 Kafka/Redpanda 토픽, REST cursor API, Postgres outbox를 마이크로배치로 읽는다. offset은 Hasta 체크포인트에 둔다([Hasta README](../packages/hasta/README.md#kafka-and-redpanda)). [스트리밍 실습](streaming-lab.ko.md)은 따릉이 피드를 Redpanda와 Hasta로 Iceberg에 넣고 Spark로 집계한다. |
 | 로컬 LLM | Ollama, llama.cpp, vLLM | 상용 API | Augur: `AUGUR_LOCAL_BASE_URL=http://localhost:11434/v1`로 Ollama를 쓴다. |
 | 벡터 DB | Qdrant, Milvus | Pinecone | 범위 밖. |
 

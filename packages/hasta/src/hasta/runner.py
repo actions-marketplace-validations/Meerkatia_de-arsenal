@@ -91,6 +91,33 @@ def _schema_json(table: pa.Table) -> str:
     )
 
 
+def _arrow_type(name: str) -> pa.DataType | None:
+    try:
+        return pa.type_for_alias(name)
+    except ValueError:
+        return None
+
+
+def _type_all_null_columns(table: pa.Table, known: dict[str, str]) -> pa.Table:
+    """Give columns that are null in every row of the batch the type they are known to have.
+
+    JSON values decode with types inferred per batch, so a field that is null in every message
+    of one batch arrives as Arrow `null`. That is not drift and not a contract breach: cast it
+    to the contract's type for the column, else the type the last batch recorded.
+    """
+
+    for index, field in enumerate(table.schema):
+        if not pa.types.is_null(field.type) or field.name not in known:
+            continue
+        target = _arrow_type(known[field.name])
+        if target is None:
+            continue
+        table = table.set_column(
+            index, pa.field(field.name, target, nullable=True), pa.nulls(table.num_rows, target)
+        )
+    return table
+
+
 def _record_batch(table: pa.Table) -> pa.RecordBatch:
     batches = table.combine_chunks().to_batches()
     if not batches:
@@ -457,11 +484,25 @@ class StreamRunner:
     ) -> tuple[pa.Table, int, str | None]:
         if table.num_rows == 0:
             return table, 0, existing_watermark
+        table = _type_all_null_columns(table, self._known_types())
         self._check_schema(table)
         self._check_contract_and_rules(table, batch)
         if self.spec.stream.event_time is None:
             return table, 0, existing_watermark
         return self._apply_watermark(table, batch, self.spec.stream.event_time, existing_watermark)
+
+    def _known_types(self) -> dict[str, str]:
+        known: dict[str, str] = {}
+        previous = self._store.last_schema(self.spec.name)
+        if previous is not None:
+            known |= {
+                field["name"]: field["type"]
+                for field in json.loads(previous)
+                if field.get("type") != "null"
+            }
+        if self.spec.contract is not None:
+            known |= {column.name: column.type for column in self.spec.contract.columns}
+        return known
 
     def _check_schema(self, table: pa.Table) -> None:
         current = _schema_json(table)

@@ -135,7 +135,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the base branch's version of the SQL file
-      - uses: Meerkatia/de-arsenal@v1.6.0
+      - uses: Meerkatia/de-arsenal@v1.7.0
         with:
           sql: models/orders.sql # compared with origin/<base branch>
           key: o_orderkey
@@ -175,6 +175,14 @@ Credentials come from environment variables only and never appear in output or e
 |---|---|
 | Databricks | `DATABRICKS_SERVER_HOSTNAME`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_TOKEN` |
 | Snowflake | `SNOWFLAKE_ACCOUNT` (account identifier, `ORG-ACCOUNT`), `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD` (a password or a programmatic access token); optional `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_ROLE` |
+
+Or name a [fons](https://github.com/Meerkatia/fons) source with `--source NAME` in place of
+`--engine`: Postgres, MySQL, SQLite and DuckDB run in DuckDB here; Redshift, Trino and Presto
+in the engine; Snowflake and Spark through `fons pull --on`; an Iceberg REST catalog
+(`iceberg` kind) in fons's own DuckDB through `fons pull`. For Iceberg, name the source after
+the catalog the SQL uses (`lab.seoul.events` needs a source `lab`): the
+[streaming lab](../../docs/streaming-lab.md) runs one shortage-threshold change on Spark and on
+the same tables through fons and gets the same report.
 
 ## What it guarantees, and what it does not
 

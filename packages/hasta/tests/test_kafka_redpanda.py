@@ -173,3 +173,47 @@ def test_cli_resumes_after_kill_9(tmp_path: Path, bootstrap: str) -> None:
     keys = [(r["_kafka_partition"], r["_kafka_offset"]) for r in out]
     assert len(keys) == len(set(keys))
     assert sorted(r["order_id"] for r in out) == list(range(6_000))
+
+
+def test_exactly_once_into_iceberg_through_crashes(tmp_path: Path, bootstrap: str) -> None:
+    """Kafka straight into an Iceberg table: one snapshot per batch, none twice."""
+
+    pytest.importorskip("pyiceberg")
+    pytest.importorskip("sqlalchemy")
+    from pyiceberg.catalog import load_catalog
+
+    topic = "orders-iceberg"
+    total = 5_000
+    create_topic(bootstrap, topic)
+    produce(bootstrap, topic, range(total))
+    (tmp_path / "warehouse").mkdir()
+    catalog = {
+        "type": "sql",
+        "uri": f"sqlite:///{(tmp_path / 'catalog.db').as_posix()}",
+        "warehouse": (tmp_path / "warehouse").as_posix(),
+    }
+    raw = make_spec(tmp_path, bootstrap, topic).model_dump(mode="json", by_alias=True)
+    raw["sink"] = {"type": "iceberg", "catalog": catalog, "table": "lake.orders"}
+    spec = StreamSpec.model_validate(raw)
+    store = StateStore(tmp_path / "state" / "orders.db")
+    sink = CrashingSink(PugioStreamingSink(spec.sink), random.Random(SEED))
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        runner = StreamRunner(spec, sink=sink, store=store, sleep=lambda _: None)
+        try:
+            runner.run(max_batches=3)
+        except SystemExit:
+            pass
+        finally:
+            runner.close()
+        if store.stream_batch_summary("orders", "orders").rows >= total:
+            break
+
+    table = load_catalog("arsenal", **catalog).load_table(("lake", "orders"))
+    out = table.scan().to_arrow().to_pylist()
+    keys = [(r["_kafka_partition"], r["_kafka_offset"]) for r in out]
+    assert len(keys) == len(set(keys)), "a batch was appended twice"
+    assert sorted(r["order_id"] for r in out) == list(range(total))
+    assert sink.crashes > 0
+    # Every committed batch is exactly one snapshot, crashes included.
+    assert len(table.snapshots()) == len(set(sink.writes))

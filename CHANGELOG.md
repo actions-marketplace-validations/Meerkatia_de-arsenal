@@ -8,10 +8,50 @@ commands, options, spec fields, exit codes, storage formats and state files
 change incompatibly only in a new major version. Packages marked
 experimental (Pilum, Vigil, Libra) are outside that promise until they say
 otherwise. Every internal dependency is pinned to the current minor
-(`>=1.6,<1.7`), so all packages are installed and upgraded together.
+(`>=1.7,<1.8`), so all packages are installed and upgraded together.
 Before 1.0.0, the minor was the breaking axis.
 
 ## [Unreleased]
+
+## [1.7.0] - 2026-12-25
+
+### Added
+
+- **Hasta:** streams can write straight to an Apache Iceberg table (`sink: {type: iceberg}`,
+  `pip install "de-hasta[iceberg]"`), through any pyiceberg catalog including Cloudflare R2
+  Data Catalog. Each batch is one snapshot tagged with the batch id, so a batch replayed after
+  a crash is not appended twice; with `merge_key` it is upserted. Catalog properties are left
+  out of the stream revision, so rotating a catalog token keeps batch identities. Tested from
+  Kafka (Redpanda) through crashing runners.
+- **Libra:** `--source` takes a fons `iceberg` source (an Iceberg REST catalog; needs fons 0.7.0 or later), run
+  in fons's DuckDB through `fons pull`. Its policy is applied by fons, so a policy does not
+  refuse it.
+- **Streaming lab** (`examples/streaming-lab`, [docs](docs/streaming-lab.md)): Seoul public
+  feeds (따릉이, 실시간 상권현황 card payments by business type, 시영주차장 free spaces, and
+  daily 문화행사 and 생필품 가격 snapshots; or mock)
+  → Redpanda → Hasta → Iceberg (a local REST catalog on MinIO, or R2 Data Catalog with
+  `LAB_CATALOG=r2`) → Spark SQL, then a check through fons that every message landed once and
+  that Spark and DuckDB give the same answer on the same SQL file. `./lab.sh export` and
+  `./lab.sh databricks` push a day to a Databricks volume and build the same models in Delta
+  (run on a Free Edition workspace with the real R2 tables). Images have arm64 builds.
+
+### Fixed
+
+- **Libra:** a report on a fons spark source says `engine: spark`, not the dialect name
+  `databricks`; an iceberg source says `duckdb (iceberg)` and is marked verified (run against
+  Cloudflare R2 Data Catalog).
+- **Hasta:** a JSON field that is null in every message of a batch no longer fails the batch.
+  It decoded as Arrow `null`, which the contract read as a type mismatch and schema-drift
+  checks as a changed column; it now takes the contract's type, else the last batch's.
+- **Libra:** `libra diff --help` now lists every fons kind `--source` runs on (postgres,
+  mysql, sqlite, duckdb, redshift, trino, presto, snowflake, spark). It named only the first
+  four, though Redshift, Trino, Presto, Snowflake and Spark were already supported.
+
+### Documentation
+
+- `docs/fons.md` says which `libra --source` queries appear in the fons audit record (`fons
+  log`): only Snowflake, Spark and (new) Iceberg ones, which run through `fons pull`. On the other kinds Libra
+  connects with its own driver, so fons does not see them.
 
 ## [1.6.0] - 2026-12-22
 

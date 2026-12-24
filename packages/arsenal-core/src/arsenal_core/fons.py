@@ -8,8 +8,8 @@ specs and options instead of repeating its connection string.
 A source may carry a fons ``policy`` (allowed tables, masked columns, row caps). de-arsenal
 cannot apply one when its tools connect to the database themselves and move whole tables, so
 :func:`get_source` refuses a source whose policy limits tables or masks columns instead of
-reading around it. Snowflake and Spark sources (``PLUGIN_KINDS``) are read through the fons
-binary itself (libra), which applies the policy, so they are not refused for one. A project
+reading around it. Snowflake, Spark and Iceberg sources (``FONS_BINARY_KINDS``) are read through
+the fons binary itself (libra), which applies the policy, so they are not refused for one. A project
 file cannot drop a policy the global file sets.
 
 The file holds locations, never secrets: ``${VAR}`` is read from the environment when
@@ -37,7 +37,10 @@ DATABASE_KINDS = LOCAL_DATABASE_KINDS + REMOTE_KINDS
 # Kinds fons reaches through its own plugins (fons-snowflake, fons-spark): de-arsenal runs
 # their queries through the fons binary, never with a driver of its own.
 PLUGIN_KINDS = ("snowflake", "spark")
-KINDS = ("files",) + DATABASE_KINDS + PLUGIN_KINDS
+# Kinds read only through the fons binary, which applies the source's policy itself: the
+# plugin kinds, and Iceberg REST catalogs, which fons attaches in its own DuckDB.
+FONS_BINARY_KINDS = PLUGIN_KINDS + ("iceberg",)
+KINDS = ("files",) + DATABASE_KINDS + FONS_BINARY_KINDS
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -122,7 +125,7 @@ def get_source(name: str, *, kinds: tuple[str, ...] = KINDS, cwd: Path | None = 
         raise FatalError(
             f"fons source {name!r} is {source.kind}; this needs one of: {', '.join(kinds)}"
         )
-    if source.policy and source.kind not in PLUGIN_KINDS:
+    if source.policy and source.kind not in FONS_BINARY_KINDS:
         raise FatalError(
             f"fons source {name!r} has a policy ({', '.join(source.policy)}) that de-arsenal "
             "cannot apply, because it connects to the database itself. Read it through fons "

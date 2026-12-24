@@ -1,0 +1,76 @@
+# Streaming lab: Redpanda -> Hasta -> Iceberg (REST catalog on MinIO) -> Spark, read by fons.
+# Started by ./lab.sh up. Ports stay on 127.0.0.1: nothing here is meant to face the internet.
+name: streaming-lab
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v25.2.10
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports: ["127.0.0.1:19092:19092"]
+    volumes: [redpanda:/var/lib/redpanda/data]
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 3s
+      retries: 40
+
+  minio:
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    environment:
+      MINIO_ROOT_USER: ${LAB_S3_KEY:-lab}
+      MINIO_ROOT_PASSWORD: ${LAB_S3_SECRET:-lab-secret-change-me}
+      MINIO_DEFAULT_BUCKETS: warehouse
+    ports: ["127.0.0.1:9000:9000"]
+    volumes: [minio:/bitnami/minio/data]
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      retries: 40
+
+  # The Iceberg REST catalog. The fixture keeps its tables in a SQLite file on a volume,
+  # so the catalog survives a restart. Fine for a lab; use R2 Data Catalog, Polaris or
+  # Lakekeeper for anything shared.
+  catalog:
+    image: apache/iceberg-rest-fixture:1.10.1
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAB_S3_KEY:-lab}
+      AWS_SECRET_ACCESS_KEY: ${LAB_S3_SECRET:-lab-secret-change-me}
+      AWS_REGION: us-east-1
+      CATALOG_URI: jdbc:sqlite:/catalog/iceberg_catalog.db
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://minio:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    user: root
+    ports: ["127.0.0.1:8181:8181"]
+    volumes: [catalog:/catalog]
+    depends_on:
+      minio: {condition: service_healthy}
+
+  # Spark 4 with the Iceberg runtime. Its catalog `lab` is whichever ./lab.sh wrote into
+  # .state/spark-defaults.conf: the local catalog below, or R2 Data Catalog (LAB_CATALOG=r2). Spark Connect listens on 15002 (fons and Libra read
+  # through it); ./lab.sh transform runs spark-sql in the same container to write tables.
+  spark:
+    image: apache/spark:4.0.1
+    command: ["/opt/spark/sbin/start-connect-server.sh"]
+    environment:
+      SPARK_NO_DAEMONIZE: "1"
+      AWS_ACCESS_KEY_ID: ${LAB_S3_KEY:-lab}
+      AWS_SECRET_ACCESS_KEY: ${LAB_S3_SECRET:-lab-secret-change-me}
+      AWS_REGION: us-east-1
+    ports: ["127.0.0.1:15002:15002"]
+    volumes:
+      - ${LAB_STATE_DIR:-./.state}/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ./jars:/opt/spark/extra-jars:ro
+      - ./sql:/lab/sql:ro
+
+volumes:
+  redpanda:
+  minio:
+  catalog:

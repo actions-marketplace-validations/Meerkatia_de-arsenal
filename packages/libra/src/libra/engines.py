@@ -19,6 +19,7 @@ import duckdb
 from arsenal_core.errors import FatalError, MissingEnvError
 from arsenal_core.fons import (
     DATABASE_KINDS,
+    FONS_BINARY_KINDS,
     PLUGIN_KINDS,
     REMOTE_KINDS,
     FonsSource,
@@ -402,8 +403,9 @@ class FonsEngine(DuckDBEngine):
         self.verified = False  # not yet run against a live server through fons
 
 
-# fons plugin kind -> the SQL dialect libra writes for it.
-_PLUGIN_DIALECTS = {"snowflake": "snowflake", "spark": "databricks"}
+# fons plugin kind -> the SQL dialect libra writes for it. An iceberg source runs in fons's
+# own DuckDB.
+_PLUGIN_DIALECTS = {"snowflake": "snowflake", "spark": "databricks", "iceberg": "duckdb"}
 
 
 def _fons_command() -> list[str] | None:
@@ -413,13 +415,18 @@ def _fons_command() -> list[str] | None:
 
 
 class FonsCliEngine:
-    """A fons snowflake or spark source, queried through the fons binary.
+    """A fons snowflake, spark or iceberg source, queried through the fons binary.
 
     Each query is one ``fons pull --on <source> <sql> -o <file>.parquet``: the SQL runs inside
     Snowflake or Spark (Databricks) and only the result, the aggregates libra asks for, comes
     back as Parquet with real types, which DuckDB reads locally. No driver is installed here;
     connection, credentials, the read-only statement check and the source's policy stay
     with fons.
+
+    An iceberg source (an Iceberg REST catalog) is local to fons: ``fons pull <sql>`` attaches
+    it in fons's DuckDB and reads each table's current snapshot. The SQL names its tables
+    ``<source>.<namespace>.<table>``, so name the source after the catalog the model's SQL uses
+    (a Spark catalog ``lab`` and a fons source ``lab`` read the same SQL unchanged).
     """
 
     verified = True  # run against live Snowflake and Databricks serverless, 2026-12-09
@@ -435,6 +442,13 @@ class FonsCliEngine:
         self._name = source.name
         self._timeout = timeout
         self.dialect = _PLUGIN_DIALECTS[source.kind]
+        # The report names the source's kind: a fons spark source is Spark (it writes the
+        # databricks dialect), an iceberg source is fons's DuckDB over the catalog.
+        self.label = {"spark": "spark", "iceberg": "duckdb (iceberg)"}.get(
+            source.kind, self.dialect
+        )
+        self._on = ["--on", source.name] if source.kind in PLUGIN_KINDS else []
+        # iceberg: run against Cloudflare R2 Data Catalog and the Iceberg REST fixture, 2026-12-24
         self._dir = tempfile.TemporaryDirectory(prefix="libra-fons-")
         self._runs = 0
 
@@ -443,7 +457,7 @@ class FonsCliEngine:
         out = Path(self._dir.name) / f"q{self._runs}.parquet"
         try:
             done = subprocess.run(
-                [*self._fons, "pull", "--on", self._name, sql, "-o", str(out)],
+                [*self._fons, "pull", *self._on, sql, "-o", str(out)],
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
@@ -500,9 +514,10 @@ def connect(name: str, database: str | None, timeout: int, source: str | None = 
 
 
 def _fons_engine(name: str, timeout: int) -> Engine:
-    """A fons source: Redshift, Trino, Presto, Snowflake and Spark run the comparison themselves."""
-    source = get_source(name, kinds=DATABASE_KINDS + PLUGIN_KINDS)
-    if source.kind in PLUGIN_KINDS:
+    """A fons source: Redshift, Trino, Presto, Snowflake and Spark run the comparison themselves;
+    an Iceberg catalog runs it in fons."""
+    source = get_source(name, kinds=DATABASE_KINDS + FONS_BINARY_KINDS)
+    if source.kind in FONS_BINARY_KINDS:
         return FonsCliEngine(source, timeout)
     if source.kind not in REMOTE_KINDS:
         return FonsEngine(name, source)

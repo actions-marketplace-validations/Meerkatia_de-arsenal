@@ -1,12 +1,12 @@
 [project]
 name = "de-onager"
-version = "1.6.0"
+version = "1.7.0"
 description = "Onager — safe local Parquet small-file compaction"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["arsenal-core>=1.6,<1.7", "de-scutum>=1.6,<1.7", "duckdb>=1.0", "typer>=0.12"]
+dependencies = ["arsenal-core>=1.7,<1.8", "de-scutum>=1.7,<1.8", "duckdb>=1.0", "typer>=0.12"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",

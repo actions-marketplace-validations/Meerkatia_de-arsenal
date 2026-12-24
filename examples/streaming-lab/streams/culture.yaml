@@ -1,0 +1,35 @@
+# Hasta: the seoul.culture_events topic (서울시 문화행사 정보, a daily snapshot, one record per
+# event) into lab.seoul.culture_events_raw. The API record stays whole in `payload`.
+#
+#   ./lab.sh stream culture      # what lab.sh runs: hasta run streams/culture.yaml --max-batches 20
+#
+# Offsets live in Hasta's checkpoint. Each batch is one Iceberg snapshot tagged with the
+# batch id: a runner killed after the commit replays the batch and the sink skips it.
+name: seoul-culture
+state_dir: ${LAB_STATE_DIR}
+source:
+  type: kafka
+  bootstrap_servers: ${KAFKA_BOOTSTRAP}
+  topic: seoul.culture_events
+  start: earliest
+  value_format: json
+stream:
+  name: culture_events
+  poll_interval_seconds: 1
+  batch:
+    max_records: 5000
+    max_bytes: 16000000
+    max_wait_seconds: 2
+contract:
+  on_violation: quarantine
+  allow_extra: true
+  columns:
+    - {name: record_id, type: string, nullable: false}
+    - {name: payload, type: string, nullable: false}
+    - {name: observed_at_ms, type: int64, nullable: false}
+sink:
+  type: iceberg
+  table: seoul.culture_events_raw
+  # Catalog `lab` comes from PYICEBERG_CATALOG__LAB__* variables, which ./lab.sh sets for the
+  # local catalog or for R2 Data Catalog. Nothing secret is written here.
+  catalog: {name: lab}
