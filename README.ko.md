@@ -103,6 +103,11 @@ Codex를 재시작한다. 두 에이전트 모두 다음과 같이 요청할 수
   batch를 다 쓴 뒤에만 자기 체크포인트에 옮긴다. 실제 Redpanda 브로커에서 프로듀서가 계속 쓰는
   동안 쓰기와 체크포인트 사이에서 8번 죽였는데, 주문 20,000건이 모두 정확히 한 번씩 들어왔다
   (`pip install "de-hasta[kafka]"`, [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **SQL 모델을 검사한 뒤 테이블 교체 (1.8.0).** `libra publish`가 모델을 테이블 옆에 먼저 만들어 지금
+  테이블과 비교하고, 통과할 때만 바꾼다. 행이나 컬럼이 사라졌는지, 값이 통째로 빈 컬럼이 있는지, 키가 겹치는지
+  본다. Iceberg를 쓰는 Spark와 DuckDB에서 돈다([사용법](packages/libra/README.md#publish-a-model-only-if-its-result-passes)).
+- **얼마나 밀렸는지 말하는 스트림 (1.8.0).** `hasta status`가 아직 읽지 못한 Kafka 메시지 수를 세고,
+  `on_bad_message: quarantine`은 깨진 메시지만 따로 빼고 스트림을 계속 돌린다.
 - **스트림을 Iceberg로 (1.7.0).** Hasta가 배치마다 배치 id를 단 Iceberg 스냅샷 하나를 쓴다. 죽은 뒤 다시
   돌린 배치는 두 번 붙지 않는다(`pip install "de-hasta[iceberg]"`). [스트리밍 랩](docs/streaming-lab.ko.md)은
   서울시 공공 데이터를 Redpanda, Hasta, Iceberg(로컬 또는 Cloudflare R2 Data Catalog)를 거쳐 Spark SQL까지
@@ -241,7 +246,7 @@ push 때 같은 댓글을 고친다.
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.7.0
+- uses: Meerkatia/de-arsenal@v1.8.0
   with:
     sql: models/orders.sql
     key: o_orderkey

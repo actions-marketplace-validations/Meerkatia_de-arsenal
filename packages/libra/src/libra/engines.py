@@ -69,7 +69,7 @@ def _optional(module: str, extra: str) -> Any:
         raise FatalError(f"this engine needs: pip install 'de-libra[{extra}]'") from e
 
 
-def _wrap(error: Exception) -> FatalError:
+def wrap_error(error: Exception) -> FatalError:
     """A warehouse error, reduced to its message: connection strings never reach the output."""
     message = str(error).strip().splitlines()
     return FatalError(f"warehouse error: {message[0] if message else type(error).__name__}")
@@ -83,13 +83,13 @@ class DuckDBEngine:
         try:
             self._db = duckdb.connect(database, read_only=database != ":memory:")
         except duckdb.Error as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
 
     def rows(self, sql: str) -> list[tuple[Any, ...]]:
         try:
             return self._db.execute(sql).fetchall()
         except duckdb.Error as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
 
     def columns(self, sql: str) -> list[Column]:
         return [Column(str(r[0]), str(r[1])) for r in self.rows(f"DESCRIBE ({sql})")]
@@ -116,19 +116,19 @@ class SQLiteEngine:
             self._db = sqlite3.connect(uri, uri=True, timeout=timeout)
             self._db.execute("PRAGMA query_only = ON")
         except sqlite3.Error as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
 
     def rows(self, sql: str) -> list[tuple[Any, ...]]:
         try:
             return [tuple(r) for r in self._db.execute(sql).fetchall()]
         except sqlite3.Error as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
 
     def columns(self, sql: str) -> list[Column]:
         try:
             cursor = self._db.execute(f"SELECT * FROM ({sql}) libra_schema LIMIT 0")
         except sqlite3.Error as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
         names = [str(d[0]) for d in cursor.description or []]
         if not names:
             return []
@@ -168,7 +168,7 @@ class _DbApiEngine:
             cursor.execute(sql)
             return [tuple(row) for row in cursor.fetchall()]
         except Exception as e:  # drivers raise their own hierarchies
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
         finally:
             cursor.close()
 
@@ -179,7 +179,7 @@ class _DbApiEngine:
             cursor.fetchall()
             return list(cursor.description or [])
         except Exception as e:
-            raise _wrap(e) from e
+            raise wrap_error(e) from e
         finally:
             cursor.close()
 
@@ -215,7 +215,7 @@ class DatabricksEngine(_DbApiEngine):
             except MissingEnvError:
                 raise
             except Exception as e:
-                raise _wrap(e) from e
+                raise wrap_error(e) from e
         super().__init__(connection)
         self.rows(f"SET STATEMENT_TIMEOUT = {int(timeout)}")
 
@@ -258,7 +258,7 @@ class SnowflakeEngine(_DbApiEngine):
             except MissingEnvError:
                 raise
             except Exception as e:
-                raise _wrap(e) from e
+                raise wrap_error(e) from e
             constants = importlib.import_module("snowflake.connector.constants")
             self._names = dict(getattr(constants, "FIELD_ID_TO_NAME", {}))
         super().__init__(connection)
@@ -314,7 +314,7 @@ class RedshiftEngine(_DbApiEngine):
                     options=f"-c statement_timeout={int(timeout) * 1000}",
                 )
             except Exception as e:
-                raise _wrap(e) from e
+                raise wrap_error(e) from e
             connection.read_only = True
         super().__init__(connection)
 
@@ -355,7 +355,7 @@ class TrinoEngine(_DbApiEngine):
                     session_properties={"query_max_run_time": f"{int(timeout)}s"},
                 )
             except Exception as e:
-                raise _wrap(e) from e
+                raise wrap_error(e) from e
         super().__init__(connection)
 
 
@@ -399,7 +399,7 @@ class FonsEngine(DuckDBEngine):
         except duckdb.Error as e:
             self._db.close()
             # The driver may echo the connection string; it never reaches the output.
-            raise FatalError(redact(str(_wrap(e)), [raw])) from e
+            raise FatalError(redact(str(wrap_error(e)), [raw])) from e
         self.verified = False  # not yet run against a live server through fons
 
 

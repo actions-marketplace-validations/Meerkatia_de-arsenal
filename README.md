@@ -109,6 +109,12 @@ The agent writes the specs, runs them and reports in row counts. Other agents:
   broker, 20,000 orders went through eight crashes between the write and the checkpoint while a
   producer kept writing, and each arrived exactly once (`pip install "de-hasta[kafka]"`,
   [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **SQL models checked before they replace a table (1.8.0).** `libra publish` builds a model beside
+  its table, compares the two and replaces the table only if the result passes: no lost rows or
+  columns, no column gone empty, no duplicate keys. Runs on Spark with Iceberg and on DuckDB
+  ([how](packages/libra/README.md#publish-a-model-only-if-its-result-passes)).
+- **Streams that say how far behind they are (1.8.0).** `hasta status` counts the Kafka records still
+  waiting, and `on_bad_message: quarantine` sets a broken message aside instead of stopping the stream.
 - **Streams into Iceberg (1.7.0).** Hasta writes each batch as one Iceberg snapshot tagged with
   its batch id, so a batch replayed after a crash is not appended twice (`pip install "de-hasta[iceberg]"`).
   The [streaming lab](docs/streaming-lab.md) runs Seoul public feeds through Redpanda, Hasta and
@@ -253,7 +259,7 @@ every PR that changes a SQL file, and updates the comment on later pushes:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.7.0
+- uses: Meerkatia/de-arsenal@v1.8.0
   with:
     sql: models/orders.sql
     key: o_orderkey

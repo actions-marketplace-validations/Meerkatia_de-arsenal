@@ -60,6 +60,21 @@ How it differs from a consumer group:
 - **Deleted offsets fail the poll.** If retention or compaction removed offsets
   the checkpoint still needs, the run stops with an error naming the range;
   `hasta checkpoint reset --confirm` restarts from the oldest message.
+- **One bad message need not stop the stream.** By default (`on_bad_message: fail`) a
+  value that is not a JSON object stops the stream at that offset. With
+  `on_bad_message: quarantine` the message, its offset and the reason go to
+  `<state_dir>/dlq/<name>/<batch id>-messages.parquet`, the rest of the batch loads and the
+  checkpoint moves on. Messages that break the `contract` on their own (a wrong type, or a
+  missing or null value in a non-nullable column) or have an unusable event time are set
+  aside the same way. `hasta status` alerts until you have looked at the file and deleted it;
+  nothing re-reads a set-aside message by itself, so send a corrected one to the topic.
+- **`hasta status` asks the broker how far behind the stream is.** `backlog` has
+  `records_behind`, `oldest_waiting_seconds` and each partition's position and end. The
+  stream is `lagging` when the oldest waiting message is older than `--max-lag-seconds`,
+  even if batches keep committing, and a quiet topic with nothing waiting is healthy.
+  Consumer-group tools cannot show this, because the offsets are in Hasta's checkpoint.
+  `--offline` skips the broker and judges by the last commit, which is also what
+  `arsenal status` does.
 - Broker addresses and connection `properties` are not part of the batch
   identity, so moving a cluster does not re-write uncommitted batches. Secrets go
   in `sasl_username_env` / `sasl_password_env`; `properties` refuses keys that
@@ -99,7 +114,7 @@ Kafka into Iceberg through crashing runners is tested against Redpanda
 | Command | What it does |
 |---|---|
 | `hasta run spec.yaml --once` / `--max-batches N` | Process one or N batches, then exit |
-| `hasta checkpoint show spec.yaml` | JSON: checkpoint (generation, position, watermark), lease holder and expiry, ledger totals by status, rows/bytes/late rows, sink target. `hasta status` is an alias |
+| `hasta checkpoint show spec.yaml` | JSON: checkpoint (generation, position, watermark), lease holder and expiry, ledger totals by status, rows/bytes/late rows, sink target. for Kafka also the backlog (`--offline` skips it). `hasta status` is an alias |
 | `hasta checkpoint reset spec.yaml` | Dry-run: prints the checkpoint before/after and what will be re-written |
 | `hasta checkpoint reset spec.yaml --confirm` | Starts a new generation from the source's beginning. Refused while a live runner holds the lease |
 

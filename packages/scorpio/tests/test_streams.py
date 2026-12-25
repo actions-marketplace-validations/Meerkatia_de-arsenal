@@ -60,6 +60,36 @@ def test_failures_and_quarantine_dominate_other_states(field: str) -> None:
     assert len(result.reasons) == 3  # failing + stalled + lagging all reported
 
 
+OLD = "2026-11-17T11:00:00+00:00"
+
+
+def test_a_known_empty_backlog_outweighs_an_old_commit() -> None:
+    assert health(last_commit_at=OLD, records_behind=0).status == "healthy"
+
+
+def test_a_stream_that_commits_but_falls_behind_is_lagging() -> None:
+    result = health(records_behind=900, oldest_waiting_seconds=300.0)
+
+    assert result.status == "lagging" and result.alert
+    assert result.reasons == ("900 record(s) behind; the oldest has waited 300s, over 60s",)
+
+
+def test_a_small_young_backlog_is_healthy() -> None:
+    result = health(last_commit_at=OLD, records_behind=3, oldest_waiting_seconds=2.0)
+
+    assert result.status == "healthy" and result.reasons == ("3 record(s) behind",)
+
+
+def test_a_backlog_of_unknown_age_falls_back_to_the_last_commit() -> None:
+    assert health(records_behind=3).status == "healthy"
+    assert health(last_commit_at=OLD, records_behind=3).status == "lagging"
+
+
+def test_lost_records_and_set_aside_messages_are_failing() -> None:
+    assert health(records_behind=0, records_lost=2).status == "failing"
+    assert health(dlq_messages=1).status == "failing"
+
+
 def test_pending_and_late_rows_are_informational() -> None:
     result = health(pending_batches=1, late_rows=4)
 

@@ -327,3 +327,13 @@ def test_cli_once_and_max_batches_select_the_expected_runner_path(
         ("run", 2, True),
         ("close", None, None),
     ]
+
+
+def test_a_field_missing_from_the_first_record_is_kept(tmp_path: Path) -> None:
+    source_spec = spec(tmp_path).source
+    assert isinstance(source_spec, RestPollSourceSpec)
+    payload = {"data": [{"id": 1}, {"id": 2, "coupon": "X"}], "next_cursor": "2"}
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    source = RestPollingSource(source_spec, client=httpx.Client(transport=transport))
+    events = source.poll(None, BatchLimits(10, 100_000, 1)).events
+    assert events.column("coupon").to_pylist() == [None, "X"]

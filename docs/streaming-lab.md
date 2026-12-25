@@ -24,6 +24,9 @@ Seoul feeds ───► Redpanda ──► Hasta ──► Iceberg catalog `lab
   - `culture` and `prices`, polled once a day: 문화행사 정보 (concerts, exhibitions; for
     culture benefits) and 생필품 농수축산물 가격 (to put a won value on a discount). Models
     `culture_events_current` and `market_prices_latest` keep the latest snapshot.
+    The price service orders records by survey day only, so its pages overlap: of 5,000 live
+    records about 3,400 to 3,800 were different ones. The model drops the repeats; records
+    the pages skipped stay missing until a later poll.
   These four keep the API record whole in a JSON `payload` column; the models
   pick fields out of it, so a field the provider renames changes a model, never a raw table.
 - **Hasta** ([streams/](../examples/streaming-lab/streams/)): one Kafka-to-Iceberg stream a
@@ -34,6 +37,9 @@ Seoul feeds ───► Redpanda ──► Hasta ──► Iceberg catalog `lab
   dashboard). Hasta, Spark and fons all call the catalog `lab`, so one SQL file runs in
   Spark and in DuckDB unchanged.
 - **Spark** ([sql/](../examples/streaming-lab/sql/)): Spark 4 with the Iceberg runtime.
+  `./lab.sh transform` runs the models through `libra publish`
+  ([models.yaml](../examples/streaming-lab/models.yaml)): each is built beside its table and
+  checked, and a table changes only when its result passes.
 - **fons**: source `lab` is the Iceberg catalog, source `spark` is Spark Connect.
 - **Check** ([check.py](../examples/streaming-lab/check.py)): every topic message is in its
   raw table exactly once; Spark's bike tables equal DuckDB running the same SELECT through
@@ -69,12 +75,28 @@ Result in a 4 vCPU cloud container, 2026-12-24 (images already pulled):
 ```
 
 `./lab.sh all` took 3 min 26 s with all five feeds (57 s with the bike feed alone). Idle memory: Spark 570 MB, catalog 215 MB, Redpanda 150 MB, MinIO
-75 MB; `./lab.sh transform` starts a second Spark driver (1 GB cap) while it runs. Every image
+75 MB. `./lab.sh transform` runs in the Spark Connect server that is already up. Every image
 has an `arm64` build, so the lab runs on an ARM server (Oracle Ampere) as well as on x86.
 
 The first version of `bike_station_5m.sql` used `sum(bikes)` and the check failed: DuckDB sums
 BIGINT into HUGEINT, which comes back as DOUBLE, while Spark keeps BIGINT. The file now casts
 the sum. Pin result types in SQL meant to run on more than one engine.
+
+## A bad result does not reach the table
+
+Checked on the running lab on 2026-12-25:
+
+- **The provider renames a field.** Six commerce records arrived with `AREA_SH_PAYMENT_CNT`
+  under another name. The rebuilt table still held the old values, but `payments_max` was NULL
+  in all 6 new rows. `commerce_area_10m` was blocked and kept its 6 good rows;
+  `commerce_type_10m`, which does not use the field, was published. With the SQL reading both
+  names, the next run published all 12 rows with values.
+- **A join doubles the rows.** `bike_station_5m` was blocked on 600 duplicate keys, and
+  `bike_shortage`, which reads it, was skipped.
+
+The blocked result stays in `<table>__libra_audit` until the next run. After an intended
+change, run `./lab.sh transform commerce --accept columns_removed`, with the metric that
+blocked it. `./lab.sh databricks models` still replaces its Delta tables without this check.
 
 ## Real Seoul data
 

@@ -20,7 +20,7 @@ from arsenal_core.version import version_callback
 from hasta import __version__
 from hasta.loader import load_stream
 from hasta.runner import StreamRunner
-from hasta.status import state_path, stream_resource, stream_status
+from hasta.status import read_backlog, state_path, stream_resource, stream_status
 
 # Exit codes shared by every DE Arsenal CLI: 0 ok, 1 the check found a problem, 2 the
 # command could not run (bad spec, missing file, unreachable source).
@@ -107,12 +107,13 @@ def run_cmd(
     typer.echo(json.dumps(report.__dict__, sort_keys=True))
 
 
-def _show(spec_path: Path, max_lag_seconds: float | None) -> None:
+def _show(spec_path: Path, max_lag_seconds: float | None, offline: bool) -> None:
     try:
         spec = load_stream(spec_path)
         store = StateStore(state_path(spec))
         try:
-            payload = stream_status(spec, store, max_lag_seconds=max_lag_seconds)
+            backlog = None if offline else read_backlog(spec, store)
+            payload = stream_status(spec, store, max_lag_seconds=max_lag_seconds, backlog=backlog)
         finally:
             store.close()
     except ArsenalError as error:
@@ -125,22 +126,34 @@ _MAX_LAG = typer.Option(
     None,
     "--max-lag-seconds",
     min=1,
-    help="Alert when the last commit is older than this (default: 5 polls, min 60 s).",
+    help=(
+        "Alert when the oldest waiting Kafka message, or for other sources the last commit, "
+        "is older than this (default: 5 polls, min 60 s)."
+    ),
+)
+_OFFLINE = typer.Option(
+    False,
+    "--offline",
+    help="Do not ask the Kafka broker how far behind the stream is; judge by the last commit.",
 )
 
 
 @app.command(name="status")
-def status_cmd(spec_path: Path, max_lag_seconds: float | None = _MAX_LAG) -> None:
-    """Show health, checkpoint, lease and ledger without polling (= checkpoint show)."""
+def status_cmd(
+    spec_path: Path, max_lag_seconds: float | None = _MAX_LAG, offline: bool = _OFFLINE
+) -> None:
+    """Show health, backlog, checkpoint, lease and ledger (= checkpoint show). Loads nothing."""
 
-    _show(spec_path, max_lag_seconds)
+    _show(spec_path, max_lag_seconds, offline)
 
 
 @checkpoint_app.command(name="show")
-def checkpoint_show(spec_path: Path, max_lag_seconds: float | None = _MAX_LAG) -> None:
-    """Show health, checkpoint, lease holder/expiry and batch ledger totals as JSON."""
+def checkpoint_show(
+    spec_path: Path, max_lag_seconds: float | None = _MAX_LAG, offline: bool = _OFFLINE
+) -> None:
+    """Show health, backlog, checkpoint, lease holder/expiry and ledger totals as JSON."""
 
-    _show(spec_path, max_lag_seconds)
+    _show(spec_path, max_lag_seconds, offline)
 
 
 @checkpoint_app.command(name="reset")

@@ -14,6 +14,7 @@ source:
   topic: seoul.commerce_status
   start: earliest
   value_format: json
+  on_bad_message: quarantine   # keep a broken message in the DLQ and go on
 stream:
   name: commerce_status
   poll_interval_seconds: 1

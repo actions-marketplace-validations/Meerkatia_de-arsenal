@@ -10,6 +10,7 @@ import pyarrow as pa
 
 from arsenal_core.errors import FatalError, RetryableError
 from arsenal_core.execution import canonical_hash, canonical_value
+from arsenal_core.io.records import records_to_batch
 from hasta.model import BatchLimits, MicroBatch, StreamPosition
 from hasta.redact import redact_url
 from hasta.spec import RestPollSourceSpec
@@ -76,7 +77,7 @@ class RestPollingSource:
             typed_records.append(cast(Mapping[str, object], item))
         if len(typed_records) > limits.max_records:
             raise ValueError("rest_poll response exceeds stream.batch.max_records")
-        table = pa.Table.from_pylist([dict(record) for record in typed_records])
+        table = pa.Table.from_batches([records_to_batch(typed_records)])
         if table.nbytes > limits.max_bytes:
             raise ValueError("rest_poll response exceeds stream.batch.max_bytes")
 

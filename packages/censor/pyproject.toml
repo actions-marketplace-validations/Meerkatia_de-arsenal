@@ -1,15 +1,15 @@
 [project]
 name = "de-censor"
-version = "1.7.0"
+version = "1.8.0"
 description = "Censor — audit a DE Arsenal project or dataset and grade it, with evidence and fixes"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "arsenal-core>=1.7,<1.8",
-    "de-arsenal>=1.7,<1.8",
-    "de-gladius>=1.7,<1.8",
+    "arsenal-core>=1.8,<1.9",
+    "de-arsenal>=1.8,<1.9",
+    "de-gladius>=1.8,<1.9",
     "pyarrow>=17",
     "pydantic>=2",
     "pyyaml>=6",

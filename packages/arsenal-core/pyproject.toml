@@ -1,6 +1,6 @@
 [project]
 name = "arsenal-core"
-version = "1.7.0"
+version = "1.8.0"
 description = "Shared reliability core for DE Arsenal tools — state, identity, errors, spec, retry"
 readme = "README.md"
 requires-python = ">=3.11"

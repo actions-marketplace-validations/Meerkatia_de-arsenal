@@ -227,6 +227,16 @@ class Builder:
             f"FULL OUTER JOIN ({self._grouped(AFTER, key)}) a ON {on}"
         )
 
+    def new_rows(self, key: Sequence[str], columns: Sequence[str]) -> str:
+        """Rows of AFTER whose key BEFORE does not have, and how many fill each column."""
+
+        same = " AND ".join(f"b.{self.q(k)} = a.{self.q(k)}" for k in key)
+        filled = ", ".join(f"COUNT(a.{self.q(c)}) AS filled_{i}" for i, c in enumerate(columns))
+        return self.wrap(
+            f"SELECT COUNT(*) AS n, {filled} FROM {AFTER} a "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {BEFORE} b WHERE {same})"
+        )
+
     def changes(self, key: Sequence[str], compared: Sequence[str]) -> str:
         """Per-column change counts over keys that occur exactly once on both sides."""
 

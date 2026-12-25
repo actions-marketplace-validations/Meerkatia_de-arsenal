@@ -217,3 +217,44 @@ def test_exactly_once_into_iceberg_through_crashes(tmp_path: Path, bootstrap: st
     assert sink.crashes > 0
     # Every committed batch is exactly one snapshot, crashes included.
     assert len(table.snapshots()) == len(set(sink.writes))
+
+
+def test_bad_messages_and_backlog_on_a_real_broker(tmp_path: Path, bootstrap: str) -> None:
+    """Broken messages are set aside while good ones land; status counts what still waits."""
+
+    topic = "orders-bad"
+    create_topic(bootstrap, topic)
+    produce(bootstrap, topic, range(1_000))
+    producer = kafka.Producer({"bootstrap.servers": bootstrap})
+    for value in (b"not json", b"[]", b'{"order_id": "abc"}', b"\xff"):
+        producer.produce(topic, value)
+    producer.flush()
+    produce(bootstrap, topic, range(1_000, 2_000))
+
+    raw = make_spec(tmp_path, bootstrap, topic).model_dump(mode="json", by_alias=True)
+    raw["source"]["on_bad_message"] = "quarantine"
+    raw["contract"] = {
+        "on_violation": "block",
+        "allow_extra": True,
+        "columns": [{"name": "order_id", "type": "int64", "nullable": False}],
+    }
+    spec_path = tmp_path / "stream.yaml"
+    spec_path.write_text(json.dumps(raw), encoding="utf-8")
+    hasta = [sys.executable, "-c", "from hasta.cli import app; app()"]
+
+    def status(*options: str) -> dict[str, Any]:
+        command = [*hasta, "status", str(spec_path), *options]
+        return json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
+
+    before = status()
+    assert before["backlog"]["records_behind"] == 2_004
+    assert before["backlog"]["oldest_waiting_seconds"] is not None
+
+    subprocess.run([*hasta, "run", str(spec_path), "--max-batches", "8"], check=True)
+
+    assert sorted(r["order_id"] for r in output_rows(tmp_path / "out")) == list(range(2_000))
+    after = status()
+    assert after["backlog"]["records_behind"] == 0
+    assert after["batches"]["dlq_messages"] == 4
+    assert after["health"]["alert"] is True
+    assert "backlog" not in status("--offline")

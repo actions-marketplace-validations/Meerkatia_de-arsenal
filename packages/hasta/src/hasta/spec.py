@@ -87,6 +87,15 @@ class KafkaSourceSpec(_Frozen):
             "`raw`: the value is kept as text in a `value` column."
         ),
     )
+    on_bad_message: Literal["fail", "quarantine"] = Field(
+        default="fail",
+        description=(
+            "What to do with a `json` message that is not a JSON object, or that breaks the "
+            "contract's column types or nullability. `fail` stops the stream at that offset. "
+            "`quarantine` keeps the message and the reason in the DLQ, loads the rest of the "
+            "batch and moves on; `hasta status` alerts until the DLQ file is removed."
+        ),
+    )
     properties: dict[str, str] = Field(
         default_factory=dict,
         description="Extra librdkafka settings, such as security.protocol. No secrets.",
@@ -111,6 +120,12 @@ class KafkaSourceSpec(_Frozen):
     def _sasl_envs_come_together(self) -> KafkaSourceSpec:
         if (self.sasl_username_env is None) != (self.sasl_password_env is None):
             raise ValueError("set both sasl_username_env and sasl_password_env, or neither")
+        return self
+
+    @model_validator(mode="after")
+    def _raw_values_are_never_bad(self) -> KafkaSourceSpec:
+        if self.value_format == "raw" and self.on_bad_message == "quarantine":
+            raise ValueError("on_bad_message: quarantine needs value_format: json")
         return self
 
 
@@ -308,6 +323,10 @@ class StreamSpec(_Frozen):
                 "sasl_password_env",
             ):
                 source.pop(key, None)
+            if source.get("on_bad_message") == "fail":
+                # The behaviour before the option existed: streams that do not use it keep
+                # the revision, and so the batch identities, they already have.
+                source.pop("on_bad_message")
         sink = cast(dict[str, Any], payload["sink"])
         if sink.get("type") == "iceberg":
             # Catalog properties hold tokens and endpoints (with ${VAR} already filled

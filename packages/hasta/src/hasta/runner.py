@@ -7,11 +7,12 @@ import logging
 import re
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol, cast, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import pyarrow as pa
 from scutum import ContractColumn, DataContract
@@ -30,6 +31,7 @@ from arsenal_core.schema import compare_schema_snapshots
 from arsenal_core.state import LeaseLostError, StateStore, StreamCheckpoint, UnitSpec
 from arsenal_core.writers import StreamWriter, register_stream_writer
 from hasta.model import (
+    MESSAGES_SUFFIX,
     BatchLimits,
     CdcEvent,
     CommittedBatch,
@@ -42,6 +44,7 @@ from hasta.model import (
 )
 from hasta.sink import PugioStreamingSink
 from hasta.sources import KafkaSource, PostgresOutboxSource, RestPollingSource
+from hasta.sources.kafka import KafkaClient
 from hasta.spec import EventTimeSpec, StreamSpec
 from pugio.dlq import write_dlq
 from pugio.sinks.cdc import DuckDBChangeSink, PostgresChangeSink
@@ -167,6 +170,23 @@ def _as_utc(value: object, field: str) -> datetime:
     return value.astimezone(UTC)
 
 
+def _event_time_check(
+    config: EventTimeSpec | None,
+) -> Callable[[Mapping[str, Any]], str | None] | None:
+    if config is None:
+        return None
+    field = config.field
+
+    def check_row(row: Mapping[str, Any]) -> str | None:
+        try:
+            _as_utc(row.get(field), field)
+        except (ValueError, StreamValidationError):
+            return f"event-time field {field!r} is not a timestamp with a time zone"
+        return None
+
+    return check_row
+
+
 def validate_cdc_batch(microbatch: MicroBatch, changes: tuple[CdcEvent, ...]) -> None:
     """Reject malformed source ordering before an apply sink observes it."""
 
@@ -189,6 +209,26 @@ def validate_cdc_batch(microbatch: MicroBatch, changes: tuple[CdcEvent, ...]) ->
         raise StreamValidationError("outbox CDC event hash does not match its immutable envelopes")
 
 
+def build_source(spec: StreamSpec, client: KafkaClient | None = None) -> StreamingSource:
+    if spec.source.type == "rest_poll":
+        return RestPollingSource(spec.source)
+    if spec.source.type == "kafka":
+        return KafkaSource(
+            spec.source,
+            stream_name=spec.stream.name,
+            client=client,
+            columns=spec.contract.columns if spec.contract is not None else (),
+            check=_event_time_check(spec.stream.event_time),
+        )
+    if spec.source.type == "database_outbox":
+        return PostgresOutboxSource(spec.source)
+    if spec.source.type == "database_table_cursor":
+        raise NotImplementedError(
+            "database_table_cursor is not CDC: it cannot observe hard deletes; use database_outbox"
+        )
+    raise NotImplementedError(f"unsupported stream source: {spec.source.type}")
+
+
 class StreamRunner:
     """Process REST microbatches under an SQLite lease and fence."""
 
@@ -208,7 +248,7 @@ class StreamRunner:
         # in-flight batch always finishes its fenced commit first.
         self._stop = stop or threading.Event()
         self._sleep: Callable[[float], None] = sleep or self._wait_for_stop
-        self._source = source or self._build_source(spec)
+        self._source = source or build_source(spec)
         self._sink = sink or self._build_sink(spec)
         self._store = store or StateStore(Path(spec.state_dir) / f"{spec.name}.db")
         self._owns_store = store is None
@@ -218,21 +258,6 @@ class StreamRunner:
         self._revision = spec_revision(spec.revision_payload())
         self._contract = _build_contract(spec)
         self._validate_sink_capabilities()
-
-    @staticmethod
-    def _build_source(spec: StreamSpec) -> StreamingSource:
-        if spec.source.type == "rest_poll":
-            return RestPollingSource(spec.source)
-        if spec.source.type == "kafka":
-            return KafkaSource(spec.source, stream_name=spec.stream.name)
-        if spec.source.type == "database_outbox":
-            return PostgresOutboxSource(spec.source)
-        if spec.source.type == "database_table_cursor":
-            raise NotImplementedError(
-                "database_table_cursor is not CDC: it cannot observe hard deletes; "
-                "use database_outbox"
-            )
-        raise NotImplementedError(f"unsupported stream source: {spec.source.type}")
 
     @staticmethod
     def _build_sink(spec: StreamSpec) -> StreamingSink | CdcApplySink:
@@ -423,6 +448,7 @@ class StreamRunner:
             return self._process_cdc_batch(microbatch, batch, lease, changes)
         if not isinstance(self._sink, StreamingSink):
             raise ValueError("Arrow microbatches require a streaming write sink")
+        set_aside = self._set_aside(microbatch.rejected, batch)
         table = microbatch.events
         table, late_rows, watermark = self._validate_and_filter(
             table,
@@ -446,7 +472,39 @@ class StreamRunner:
             bytes=table.nbytes,
             late_rows=late_rows,
         )
-        return StreamReport(committed=1, exhausted=microbatch.source_exhausted)
+        return StreamReport(
+            committed=1, quarantined=set_aside, exhausted=microbatch.source_exhausted
+        )
+
+    def _set_aside(self, rejected: pa.Table | None, batch: CommittedBatch) -> int:
+        """Keep the batch's bad messages in the DLQ, before anything moves past them.
+
+        The file is named after the batch, so a replay overwrites it with the same messages.
+        """
+
+        if rejected is None or rejected.num_rows == 0:
+            return 0
+        reasons = Counter(cast(list[str], rejected.column("reason").to_pylist()))
+        path = write_dlq(
+            self.spec.state_dir,
+            self.spec.name,
+            UnitSpec(
+                unit_id=f"{batch.batch_id}{MESSAGES_SUFFIX}",
+                pipeline=batch.pipeline,
+                unit_key=f"stream:{batch.stream_name}:{batch.batch_id}:messages",
+                payload={"source_id": batch.source_id, "event_hash": batch.event_hash},
+            ),
+            _record_batch(rejected),
+            [Violation("bad_message", reason, count) for reason, count in reasons.items()],
+            split=True,
+        )
+        logger.warning(
+            "set %d bad message(s) aside in %s: %s",
+            rejected.num_rows,
+            path,
+            "; ".join(f"{reason} ({count})" for reason, count in reasons.items()),
+        )
+        return rejected.num_rows
 
     def _process_cdc_batch(
         self,

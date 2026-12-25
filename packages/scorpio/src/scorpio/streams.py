@@ -27,6 +27,12 @@ class StreamObservation:
     pending_batches: int = 0
     dlq_batches: int = 0
     late_rows: int = 0
+    # Messages set aside one by one while the stream kept going.
+    dlq_messages: int = 0
+    # What the source holds beyond the checkpoint; None when it was not asked.
+    records_behind: int | None = None
+    oldest_waiting_seconds: float | None = None
+    records_lost: int = 0
 
 
 @dataclass(frozen=True)
@@ -62,18 +68,42 @@ def assess_stream(
     if observation.dlq_batches:
         statuses.append("failing")
         reasons.append(f"{observation.dlq_batches} batch(es) quarantined to the DLQ")
+    if observation.dlq_messages:
+        statuses.append("failing")
+        reasons.append(
+            f"{observation.dlq_messages} bad message(s) set aside in the DLQ; "
+            "the stream goes on without them"
+        )
+    if observation.records_lost:
+        statuses.append("failing")
+        reasons.append(
+            f"{observation.records_lost} record(s) were deleted from the source "
+            "before they were read"
+        )
     if (
         observation.lease_expires_at is not None
         and _parse(observation.lease_expires_at) <= reference
     ):
         statuses.append("stalled")
         reasons.append("a runner holds an expired lease (it likely died); it will be taken over")
+    behind, waiting = observation.records_behind, observation.oldest_waiting_seconds
+    # A known backlog says more than the age of the last commit: a quiet source needs no
+    # commits, and a stream can commit every few seconds and still fall behind.
+    backlog_known = behind == 0 or (behind is not None and waiting is not None)
     if lag is None:
         statuses.append("unknown")
         reasons.append("no batch has been committed yet")
-    elif lag > max_lag_seconds:
+    elif lag > max_lag_seconds and not backlog_known:
         statuses.append("lagging")
         reasons.append(f"last commit {lag:.0f}s ago exceeds {max_lag_seconds:.0f}s")
+    if behind and waiting is not None and waiting > max_lag_seconds:
+        statuses.append("lagging")
+        reasons.append(
+            f"{behind} record(s) behind; the oldest has waited {waiting:.0f}s, "
+            f"over {max_lag_seconds:.0f}s"
+        )
+    elif behind:
+        reasons.append(f"{behind} record(s) behind")
     if observation.pending_batches:
         reasons.append(f"{observation.pending_batches} batch(es) written but not yet committed")
     if observation.late_rows:

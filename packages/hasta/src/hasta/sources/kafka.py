@@ -12,14 +12,18 @@ Position format: ``{"offsets": {"<partition>": <next offset>, ...}}``.
   sink's idempotent write makes the retry a no-op.
 * If retention or compaction has already deleted offsets the checkpoint still
   needs, the poll fails instead of silently skipping them.
+* With ``on_bad_message: quarantine`` a message that cannot become a row is
+  returned beside the batch (:attr:`MicroBatch.rejected`). Its offset still
+  counts for the batch's identity, so a replay rejects the same messages.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
@@ -27,12 +31,30 @@ import pyarrow as pa
 
 from arsenal_core.errors import FatalError, RetryableError
 from arsenal_core.execution import canonical_hash
+from arsenal_core.spec.models import ContractColumnSpec
 from hasta.model import BatchLimits, MicroBatch, StreamPosition
 from hasta.spec import KafkaSourceSpec
 
 METADATA_COLUMNS = ("_kafka_partition", "_kafka_offset", "_kafka_timestamp", "_kafka_key")
 _CONSUME_CHUNK = 500
 _CONSUME_TIMEOUT = 0.5
+_OLDEST_TIMEOUT = 5.0
+_REJECTED_SCHEMA = pa.schema(
+    [
+        ("_kafka_partition", pa.int64()),
+        ("_kafka_offset", pa.int64()),
+        ("_kafka_timestamp", pa.int64()),
+        ("_kafka_key", pa.string()),
+        ("reason", pa.string()),
+        ("value", pa.string()),
+        # Set instead of `value` when the bytes are not UTF-8.
+        ("value_base64", pa.string()),
+    ]
+)
+
+
+class _BadMessage(ValueError):
+    """One message that cannot become a row."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +72,39 @@ class PartitionEnd:
 
     partition: int
     offset: int
+
+
+@dataclass(frozen=True)
+class PartitionBacklog:
+    position: int
+    end: int
+    # Offsets the checkpoint still needs that retention or compaction already deleted.
+    lost: int = 0
+
+    @property
+    def behind(self) -> int:
+        return max(0, self.end - self.position - self.lost)
+
+
+@dataclass(frozen=True)
+class KafkaBacklog:
+    """What the topic holds beyond a checkpoint.
+
+    ``behind`` counts offsets, so transaction markers and compacted records make it an upper
+    bound. ``oldest_timestamp_ms`` is the broker-side timestamp of the oldest waiting message,
+    or None when nothing waits or it could not be read in time.
+    """
+
+    partitions: Mapping[int, PartitionBacklog]
+    oldest_timestamp_ms: int | None
+
+    @property
+    def behind(self) -> int:
+        return sum(p.behind for p in self.partitions.values())
+
+    @property
+    def lost(self) -> int:
+        return sum(p.lost for p in self.partitions.values())
 
 
 class KafkaClient(Protocol):
@@ -198,8 +253,14 @@ class KafkaSource:
         stream_name: str,
         client: KafkaClient | None = None,
         clock: Callable[[], float] = time.monotonic,
+        columns: Sequence[ContractColumnSpec] = (),
+        check: Callable[[Mapping[str, Any]], str | None] | None = None,
     ) -> None:
         self._spec = spec
+        # The contract's columns, checked message by message under on_bad_message: quarantine.
+        self._columns = tuple(columns)
+        # Any further reason a decoded message cannot be used, such as its event time.
+        self._check = check
         self._client: KafkaClient = client or ConfluentKafkaClient(spec, stream_name)
         self._clock = clock
         self.source_id = f"kafka:{spec.topic}"
@@ -233,6 +294,50 @@ class KafkaSource:
                 offset = low
             start[partition] = offset
         return start, highs
+
+    def backlog(self, after: StreamPosition | None) -> KafkaBacklog:
+        """How far the topic is ahead of ``after``. Reads at most the oldest waiting messages."""
+
+        committed = _offsets(after)
+        partitions: dict[int, PartitionBacklog] = {}
+        for partition in self._client.partitions(self._spec.topic):
+            low, high = self._client.watermarks(self._spec.topic, partition)
+            if partition in committed:
+                position = committed[partition]
+            else:
+                position = high if after is None and self._spec.start == "latest" else low
+            partitions[partition] = PartitionBacklog(position, high, max(0, low - position))
+        waiting = {p: b.position + b.lost for p, b in partitions.items() if b.behind}
+        return KafkaBacklog(partitions, self._oldest_timestamp(waiting))
+
+    def _oldest_timestamp(self, waiting: Mapping[int, int]) -> int | None:
+        """The oldest first timestamp over the partitions; None unless every one was read."""
+
+        pending = dict(waiting)
+        stamps: list[int] = []
+        deadline = self._clock() + _OLDEST_TIMEOUT
+        try:
+            while pending:
+                if self._clock() >= deadline:
+                    return None
+                self._client.assign(self._spec.topic, pending)
+                found: set[int] = set()
+                while not found and self._clock() < deadline:
+                    for item in self._client.consume(_CONSUME_CHUNK, _CONSUME_TIMEOUT):
+                        if item.partition not in pending or item.partition in found:
+                            continue
+                        found.add(item.partition)
+                        if isinstance(item, PartitionEnd):
+                            continue  # only markers or compacted offsets are left
+                        if item.timestamp_ms is None:
+                            return None
+                        stamps.append(item.timestamp_ms)
+                for partition in found:
+                    del pending[partition]
+        finally:
+            if waiting:
+                self._client.unassign()
+        return min(stamps, default=None)
 
     # -- reading -------------------------------------------------------------
 
@@ -334,55 +439,142 @@ class KafkaSource:
         end: Mapping[int, int],
         records: list[KafkaRecord],
     ) -> MicroBatch:
-        table = self._table(records)
+        table, rejected = self._table(records)
         event_hash = canonical_hash([[r.partition, r.offset] for r in records])
-        return MicroBatch(start, _position(end), table, event_hash, False)
+        return MicroBatch(start, _position(end), table, event_hash, False, rejected=rejected)
 
-    def _table(self, records: Iterable[KafkaRecord]) -> pa.Table:
+    def _table(self, records: Sequence[KafkaRecord]) -> tuple[pa.Table, pa.Table | None]:
+        """The batch's rows, and the messages set aside (None when there are none)."""
+
         rows: list[dict[str, Any]] = []
+        good: list[KafkaRecord] = []
+        bad: list[tuple[KafkaRecord, str]] = []
         for record in records:
-            meta: dict[str, Any] = {
-                "_kafka_partition": record.partition,
-                "_kafka_offset": record.offset,
-                "_kafka_timestamp": record.timestamp_ms,
-                "_kafka_key": None if record.key is None else record.key.decode("utf-8", "replace"),
-            }
             if self._spec.value_format == "raw":
                 text = None if record.value is None else record.value.decode("utf-8", "replace")
-                rows.append({"value": text, **meta})
+                rows.append({"value": text, **_metadata(record)})
                 continue
-            rows.append({**self._decode(record), **meta})
-        if not rows:
-            return pa.table({})
-        return pa.Table.from_pylist(rows)
+            try:
+                rows.append({**_decode(record), **_metadata(record)})
+                good.append(record)
+            except _BadMessage as exc:
+                if self._spec.on_bad_message == "fail":
+                    raise FatalError(
+                        f"kafka message at partition {record.partition} offset {record.offset} "
+                        f"{exc}; use on_bad_message: quarantine to set such messages aside, or "
+                        "value_format: raw to land every value as text"
+                    ) from exc
+                bad.append((record, str(exc)))
+        declared: dict[str, pa.Array] = {}
+        if self._spec.on_bad_message == "quarantine" and rows:
+            reasons = self._contract_reasons(rows)
+            bad.extend((good[index], reason) for index, reason in reasons.items())
+            rows = [row for index, row in enumerate(rows) if index not in reasons]
+            declared = {
+                column.name: pa.array([row.get(column.name) for row in rows], type_)
+                for column, type_ in self._declared_types()
+            }
+        return _rows_table(rows, declared), _rejected_table(bad)
 
-    def _decode(self, record: KafkaRecord) -> dict[str, Any]:
-        where = f"partition {record.partition} offset {record.offset}"
-        try:
-            value: object = json.loads(record.value or b"null")
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise FatalError(
-                f"kafka message at {where} is not JSON; use value_format: raw to land it as text"
-            ) from exc
-        if not isinstance(value, dict):
-            raise FatalError(
-                f"kafka message at {where} is not a JSON object; use value_format: raw"
-            )
-        fields = cast(dict[str, Any], value)
-        clash = [name for name in METADATA_COLUMNS if name in fields]
-        if clash:
-            raise FatalError(f"kafka message at {where} has reserved field(s) {clash}")
-        return fields
+    def _declared_types(self) -> list[tuple[ContractColumnSpec, pa.DataType]]:
+        found: list[tuple[ContractColumnSpec, pa.DataType]] = []
+        for column in self._columns:
+            try:
+                found.append((column, pa.type_for_alias(column.type)))
+            except ValueError:
+                continue  # e.g. list<...>: left to the contract check on the whole batch
+        return found
+
+    def _contract_reasons(self, rows: Sequence[Mapping[str, Any]]) -> dict[int, str]:
+        """Row index -> why that message breaks the contract on its own."""
+
+        reasons: dict[int, str] = {}
+        for column, type_ in self._declared_types():
+            values = [row.get(column.name) for row in rows]
+            if not column.nullable:
+                for index, value in enumerate(values):
+                    if value is None:
+                        reasons.setdefault(index, f"field {column.name!r} is missing or null")
+            if _fits(values, type_):
+                continue
+            for index, value in enumerate(values):
+                if not _fits([value], type_):
+                    reasons.setdefault(index, f"field {column.name!r} is not {column.type}")
+        if self._check is not None:
+            for index, row in enumerate(rows):
+                if index not in reasons and (reason := self._check(row)) is not None:
+                    reasons[index] = reason
+        return reasons
 
     def close(self) -> None:
         self._client.close()
 
 
-__all__ = [
-    "METADATA_COLUMNS",
-    "ConfluentKafkaClient",
-    "KafkaClient",
-    "KafkaRecord",
-    "KafkaSource",
-    "PartitionEnd",
-]
+def _metadata(record: KafkaRecord) -> dict[str, Any]:
+    return {
+        "_kafka_partition": record.partition,
+        "_kafka_offset": record.offset,
+        "_kafka_timestamp": record.timestamp_ms,
+        "_kafka_key": None if record.key is None else record.key.decode("utf-8", "replace"),
+    }
+
+
+def _decode(record: KafkaRecord) -> dict[str, Any]:
+    try:
+        value: object = json.loads(record.value or b"null")
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise _BadMessage("is not JSON") from exc
+    if not isinstance(value, dict):
+        raise _BadMessage("is not a JSON object")
+    fields = cast(dict[str, Any], value)
+    clash = [name for name in METADATA_COLUMNS if name in fields]
+    if clash:
+        raise _BadMessage(f"has reserved field(s) {clash}")
+    return fields
+
+
+def _fits(values: Sequence[Any], type_: pa.DataType) -> bool:
+    try:
+        pa.array(values, type_)
+    except (pa.ArrowException, TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _rows_table(rows: Sequence[Mapping[str, Any]], declared: Mapping[str, pa.Array]) -> pa.Table:
+    """One column per field seen in any row: `Table.from_pylist` keeps only the first row's."""
+
+    if not rows:
+        return pa.table({})
+    names = dict.fromkeys([*(name for row in rows for name in row), *declared])
+    # Kafka metadata stays last even when a later message adds a field.
+    ordered = [n for n in names if n not in METADATA_COLUMNS] + list(METADATA_COLUMNS)
+    columns: dict[str, pa.Array] = {}
+    for name in ordered:
+        if name in declared:
+            columns[name] = declared[name]
+            continue
+        try:
+            columns[name] = pa.array([row.get(name) for row in rows])
+        except (pa.ArrowException, TypeError, ValueError, OverflowError) as exc:
+            raise FatalError(
+                f"kafka field {name!r} has values of different types in one batch ({exc}); "
+                "declare its type in `contract` with on_bad_message: quarantine, or use "
+                "value_format: raw"
+            ) from exc
+    return pa.table(columns)
+
+
+def _rejected_table(bad: Sequence[tuple[KafkaRecord, str]]) -> pa.Table | None:
+    if not bad:
+        return None
+    rows: list[dict[str, Any]] = []
+    for record, reason in sorted(bad, key=lambda item: (item[0].partition, item[0].offset)):
+        row = {**_metadata(record), "reason": reason, "value": None, "value_base64": None}
+        if record.value is not None:
+            try:
+                row["value"] = record.value.decode("utf-8")
+            except UnicodeDecodeError:
+                row["value_base64"] = base64.b64encode(record.value).decode("ascii")
+        rows.append(row)
+    return pa.Table.from_pylist(rows, schema=_REJECTED_SCHEMA)

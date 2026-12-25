@@ -325,6 +325,16 @@
           "title": "Value Format",
           "type": "string"
         },
+        "on_bad_message": {
+          "default": "fail",
+          "description": "What to do with a `json` message that is not a JSON object, or that breaks the contract's column types or nullability. `fail` stops the stream at that offset. `quarantine` keeps the message and the reason in the DLQ, loads the rest of the batch and moves on; `hasta status` alerts until the DLQ file is removed.",
+          "enum": [
+            "fail",
+            "quarantine"
+          ],
+          "title": "On Bad Message",
+          "type": "string"
+        },
         "properties": {
           "type": "object",
           "additionalProperties": {

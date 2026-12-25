@@ -109,6 +109,72 @@ contract orders               10/10 (A+) -> 8/10 (B)
 
 `--fail-on 'contract_broken>0'` turns a broken rule into exit 1.
 
+## Publish a model only if its result passes
+
+`CREATE OR REPLACE TABLE x AS SELECT ...` replaces `x` whatever comes out: a join that doubles
+the rows, or a column that went empty because an API renamed a field. `libra publish` builds
+the model beside the table first and replaces the table only when the result passes.
+
+```yaml
+# models.yaml, in build order
+name: shop
+engine: {type: spark, remote: "sc://localhost:15002"}   # or {type: duckdb, database: shop.duckdb}
+models:
+  - sql: sql/orders_daily.sql          # one CREATE OR REPLACE TABLE ... AS SELECT ...
+    key: [day, store_id]
+  - sql: sql/late_stores.sql
+    key: [store_id]
+    accept: [rows_after]               # may be empty
+    block_on: [changed_rows>1000]
+    contract: contracts/late_stores.yaml
+```
+
+```text
+$ pip install 'de-libra[spark]' && libra publish models.yaml
+BLOCKED    lab.seoul.commerce_area_10m  rows 6 -> 12  (3.2s)
+  columns_emptied>0: payments_max (in all 6 new rows)
+  lab.seoul.commerce_area_10m was not changed; the new result is in lab.seoul.commerce_area_10m__libra_audit
+PUBLISHED  lab.seoul.commerce_type_10m  rows 36 -> 72  (3.2s)
+```
+
+1. The model is built into `x__libra_audit` with the same table options.
+2. It is compared with the current `x`, in aggregate, like `libra diff`.
+3. If nothing blocks, the model's own statement replaces `x`, reading the audit table. What
+   lands is what was checked, and readers see the old table or the new one, never half.
+
+| Blocks by default when | Metric |
+|---|---|
+| The result has no rows | `rows_after==0` |
+| Rows fell by more than half | `rows_drop_pct>50` |
+| A column was removed or changed type | `columns_removed>0`, `columns_retyped>0` |
+| A column that held values is NULL in every row, or in all the rows added since | `columns_emptied>0` |
+| With `key`: a key is NULL or repeated | `null_keys>0`, `dup_keys>0` |
+| With `contract`: a rule fails | `contract_failing>0` |
+
+`block_on` adds conditions on any `--fail-on` metric; one on a metric in the table replaces
+that default. `accept` turns a metric off for the model, and `--accept columns_removed` for one
+run, when the change is meant. A first build has nothing to compare with, so only the
+conditions on the new result apply.
+
+`--check-only` builds and checks without publishing. `--model NAME` runs one model.
+`--format json` suits an agent. Models that read from a blocked or failed model are skipped;
+the others still run. Exit 0 when every model was published, 1 when one was blocked, 2 when
+one could not run. Each result is recorded in `<state_dir>/<name>.libra.db` (SQLite) with the
+Iceberg snapshot before and after, so a published table can be put back with
+`CALL <catalog>.system.set_current_snapshot('<schema>.<table>', <before_snapshot>)`.
+
+What it does not do:
+
+- It writes the result twice, once to the audit table and once to the table.
+- It rebuilds the whole table each time; there are no incremental models.
+- A source that stops sending rows is not noticed: the table is then the same as before.
+- With Iceberg it checks that nobody else wrote the table during the check, just before it
+  publishes. A write in the moment between is overwritten, as with the plain statement.
+- `LOCATION` is refused, because the audit table would write over the same files.
+- Databricks and Snowflake are not supported as publish engines yet.
+- `[spark]` installs `pyspark-client`. It is the same Python module as the full `pyspark`, so
+  keep the two in separate environments.
+
 ## HTML report
 
 `--html report.html` writes one file that opens offline, in light or dark mode: headline
@@ -135,7 +201,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the base branch's version of the SQL file
-      - uses: Meerkatia/de-arsenal@v1.7.0
+      - uses: Meerkatia/de-arsenal@v1.8.0
         with:
           sql: models/orders.sql # compared with origin/<base branch>
           key: o_orderkey
@@ -185,6 +251,8 @@ the catalog the SQL uses (`lab.seoul.events` needs a source `lab`): the
 the same tables through fons and gets the same report.
 
 ## What it guarantees, and what it does not
+
+For `libra diff`. It never writes to the warehouse; only `libra publish` does.
 
 - Your SQL is sent unchanged. Libra parses it only to refuse anything that is not a single
   query (DDL, DML, several statements, or template tags such as dbt's `{{ ref() }}`:

@@ -2,8 +2,9 @@
 -- discount. Spark SQL on the raw API record; field names as in a live response (2026-12-24):
 -- MRKT_MART_NM market, MRKT_TYPE_SE_NM 전통시장/대형마트, SGG_NM district, ITEM_NAME item,
 -- UNIT, PRC price (text), CHCK_YMD survey day, YM month.
+-- DISTINCT: the provider's pages overlap, and a live snapshot held up to 3 copies of a record.
 CREATE OR REPLACE TABLE lab.seoul.market_prices_latest USING iceberg AS
-SELECT
+SELECT DISTINCT
   record_id,
   get_json_object(payload, '$.MRKT_MART_NM') AS market,
   get_json_object(payload, '$.MRKT_TYPE_SE_NM') AS market_type,

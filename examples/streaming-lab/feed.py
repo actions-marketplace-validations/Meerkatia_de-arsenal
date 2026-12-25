@@ -71,6 +71,12 @@ CULTURE_API = "http://openapi.seoul.go.kr:8088/{key}/json/culturalEventInfo/{sta
 PRICES_API = (
     "http://openapi.seoul.go.kr:8088/{key}/json/ListNecessariesPricesService/{start}/{end}/"
 )
+# What tells two records of a list service apart. Both were unique in every live snapshot of
+# 2026-12-24 and 25: one festival is listed under two categories, each with its own page.
+ID_FIELDS = {
+    "culture": ("TITLE", "STRTDATE", "PLACE", "HMPG_ADDR"),
+    "prices": ("SN",),
+}
 PAGE = 1000
 MOCK_STEP_MS = 60_000
 
@@ -225,10 +231,22 @@ def parking(key: str) -> Iterator[dict[str, Any]]:
         start += PAGE
 
 
+def _record_id(row: dict[str, Any], id_fields: tuple[str, ...]) -> str:
+    if not any(row.get(f) for f in id_fields):
+        # Every record would get the same id, and no check on the raw table would notice.
+        raise RuntimeError(f"no {', '.join(id_fields)} in the record: {sorted(row)}")
+    identity = "|".join(str(row.get(f, "")) for f in id_fields)
+    return hashlib.sha1(identity.encode()).hexdigest()[:16]  # noqa: S324 - an id
+
+
 def seoul_list(
     url: str, key: str, id_fields: tuple[str, ...], max_rows: int
 ) -> Iterator[dict[str, Any]]:
-    """A paged Seoul list service, up to max_rows records, each with a stable record_id."""
+    """A paged Seoul list service, up to max_rows records, each with a stable record_id.
+
+    `prices` is ordered by survey day only, so records of one day move between pages from call
+    to call: a snapshot repeats some and misses others. The model drops the repeats.
+    """
 
     start = 1
     while start <= max_rows:
@@ -238,9 +256,7 @@ def seoul_list(
         if not rows and start == 1:
             raise RuntimeError(f"Seoul {url.split('/')[-4]}: {_seoul_error(body)}")
         for row in rows:
-            identity = "|".join(str(row.get(f, "")) for f in id_fields)
-            record_id = hashlib.sha1(identity.encode()).hexdigest()[:16]  # noqa: S324 - an id
-            yield {"record_id": record_id, "payload": _payload(row)}
+            yield {"record_id": _record_id(row, id_fields), "payload": _payload(row)}
         if len(rows) < end - start + 1:
             return
         start = end + 1
@@ -254,7 +270,7 @@ class MockList:
         self.rng = random.Random(seed)
 
     def poll(self) -> list[dict[str, Any]]:
-        out = []
+        rows: list[dict[str, Any]] = []
         for i in range(1, 41):
             if self.feed == "culture":
                 row = {
@@ -267,7 +283,6 @@ class MockList:
                     "STRTDATE": "2027-01-01 00:00:00.0",
                     "END_DATE": "2027-01-31 00:00:00.0",
                 }
-                identity = row["TITLE"]
             else:
                 row = {
                     "SN": float(2_252_000 + i),  # a float in the live response
@@ -280,10 +295,13 @@ class MockList:
                     "CHCK_YMD": "2026-12-21",
                     "YM": "2026-12",
                 }
-                identity = str(row["SN"])
-            record_id = hashlib.sha1(identity.encode()).hexdigest()[:16]  # noqa: S324 - an id
-            out.append({"record_id": record_id, "payload": _payload(row)})
-        return out
+            rows.append(row)
+        if self.feed == "culture":  # one event listed twice, as in the live data
+            rows.append(rows[-1] | {"HMPG_ADDR": rows[-1]["HMPG_ADDR"] + "b", "CODENAME": "연극"})
+        else:  # pages that overlap, as in the live data
+            rows += rows[-5:]
+        fields = ID_FIELDS[self.feed]
+        return [{"record_id": _record_id(row, fields), "payload": _payload(row)} for row in rows]
 
 
 class MockCommerce:
@@ -426,10 +444,8 @@ def main() -> int:
         "bike": lambda: seoul_stations(key),
         "commerce": lambda: commerce(key, areas),
         "parking": lambda: parking(key),
-        "culture": lambda: seoul_list(
-            CULTURE_API, key, ("TITLE", "STRTDATE", "PLACE", "HMPG_ADDR"), args.max_rows
-        ),
-        "prices": lambda: seoul_list(PRICES_API, key, ("SN",), args.max_rows),
+        "culture": lambda: seoul_list(CULTURE_API, key, ID_FIELDS["culture"], args.max_rows),
+        "prices": lambda: seoul_list(PRICES_API, key, ID_FIELDS["prices"], args.max_rows),
     }[args.feed]
     if args.probe:
         # Check a service name and its fields before streaming: public data, so the record

@@ -116,6 +116,7 @@ re-read over exactly the same offset range.
 | `topic` | string | Yes |  |  |
 | `start` | "earliest" \| "latest" | No | `"earliest"` | Where a stream with no checkpoint begins. `latest` pins the current end offsets on the first poll, so only later messages are read. |
 | `value_format` | "json" \| "raw" | No | `"json"` | `json`: each value is a JSON object whose fields become columns. `raw`: the value is kept as text in a `value` column. |
+| `on_bad_message` | "fail" \| "quarantine" | No | `"fail"` | What to do with a `json` message that is not a JSON object, or that breaks the contract's column types or nullability. `fail` stops the stream at that offset. `quarantine` keeps the message and the reason in the DLQ, loads the rest of the batch and moves on; `hasta status` alerts until the DLQ file is removed. |
 | `properties` | object<string, string> | No |  | Extra librdkafka settings, such as security.protocol. No secrets. |
 | `sasl_username_env` | string \| null | No | `null` |  |
 | `sasl_password_env` | string \| null | No | `null` |  |

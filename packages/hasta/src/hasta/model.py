@@ -59,6 +59,10 @@ class CommittedBatch:
     event_hash: str
 
 
+# DLQ files with single bad messages are named <batch id> + this; whole batches, <batch id>.
+MESSAGES_SUFFIX = "-messages"
+
+
 class StreamingSource(Protocol):
     source_id: str
 
@@ -175,6 +179,9 @@ class MicroBatch:
     event_hash: str
     source_exhausted: bool
     changes: tuple[CdcEvent, ...] | None = None
+    # Messages inside start..end that could not become rows, with a `reason` column. They are
+    # part of the batch's identity and are kept in the DLQ before the checkpoint moves.
+    rejected: pa.Table | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.events, pa.Table):

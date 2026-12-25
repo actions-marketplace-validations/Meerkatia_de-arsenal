@@ -1,3 +1,33 @@
+# v1.8.0 마이너 릴리스 절차
+
+`libra publish`가 SQL 모델을 테이블 옆에 먼저 만들어 지금 테이블과 비교하고, 통과할 때만 테이블을 바꾼다(#163,
+`pip install "de-libra[spark]"`, Spark Connect + Iceberg와 DuckDB). `hasta status`가 Kafka에서 밀린 메시지 수를
+보이고, `on_bad_message: quarantine`이 깨진 메시지를 DLQ로 빼고 계속 간다(#161). Pugio의 REST·dlt 수집과 Hasta가 첫
+레코드에 없던 필드를 조용히 버리던 문제를 고쳤다(#161, #162). 스트리밍 랩의 물가 모델이 API가 반복해 보낸 기록을
+한 번만 센다(#164). 내역은 [CHANGELOG](../CHANGELOG.md).
+
+**minor인 이유**: Libra에 새 명령과 선택 의존성(`spark` extra)이, Hasta에 새 옵션과 출력 항목이 더해지고 기존 스펙은
+그대로 돈다. 교차 핀을 `>=1.8,<1.9`로 옮긴다. 신규 PyPI 프로젝트 없음. Action의 libra 기본 범위(`>=1.1.0,<2`)는
+그대로 둔다.
+
+**올린 뒤 달라 보일 수 있는 것**: 뒤쪽 레코드에만 있던 필드가 이제 적재 대상이 된다. 그 컬럼 없이 만든 DuckDB·Postgres
+테이블은 실행이 멈추고 컬럼 이름을 알려 주므로 `ALTER TABLE`로 더한 뒤 다시 돌린다. `hasta status`는 Kafka 소스면
+브로커에 접속한다(`--offline`이면 전과 같다).
+
+**Claude 플러그인 폴더는 그대로 둔다**: `plugins/de-arsenal/`과 생성본 `skills/de-arsenal/`은 디렉터리 잠금 대상이라
+이번에도 바꾸지 않는다.
+
+1. 이 PR CI green → `main` 머지
+2. `main`에서 검증: 아래 1.0.0 절차의 2번과 같다. 기대값은 "16 packages at v1.8.0", 산출물 32개.
+3. 태그 `v1.8.0` 게시: GitHub 웹 Releases → Draft a new release → 태그 `v1.8.0` 새로 만들기, target `main`
+   → Generate release notes → Publish
+4. 게시 확인: 16개 패키지의 `https://pypi.org/pypi/<name>/1.8.0/json`이 모두 `200`.
+5. 수동 점검 (PyPI에서 설치한 1.8.0으로)
+   - [ ] `pip install "de-libra[spark]"`가 `pyspark-client`를 함께 설치한다.
+   - [ ] DuckDB 모델 하나로 `libra publish models.yaml`이 처음에는 게시하고, 결과가 0행이면 막고 종료 코드 1이다.
+
+---
+
 # v1.7.0 마이너 릴리스 절차
 
 Hasta가 Apache Iceberg 테이블에 바로 쓴다(`sink: {type: iceberg}`, `pip install "de-hasta[iceberg]"`). 배치마다

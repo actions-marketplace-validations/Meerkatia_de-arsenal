@@ -104,7 +104,11 @@ def test_duckdb_renderer_matches_golden(case: dict[str, Any], input_path: Path) 
 
 
 def _spark_available() -> bool:
-    return importlib.util.find_spec("pyspark") is not None and shutil.which("java") is not None
+    spec = importlib.util.find_spec("pyspark")
+    if spec is None or spec.origin is None or shutil.which("java") is None:
+        return False
+    # pyspark-client (de-libra[spark]) is the same module without Spark itself.
+    return (Path(spec.origin).parent / "jars").is_dir()
 
 
 @pytest.fixture(scope="module")

@@ -8,6 +8,7 @@ from typing import Any, cast
 import pyarrow as pa
 
 from arsenal_core.errors import FatalError
+from arsenal_core.io.records import records_to_batch
 from arsenal_core.spec.models import DltSourceSpec
 from arsenal_core.state import UnitSpec
 from pugio.sources.base import FetchResult
@@ -108,7 +109,7 @@ class DltSource:
                 self._exhausted = False
             except StopIteration:
                 self._exhausted = True
-        return pa.RecordBatch.from_pylist(rows)
+        return records_to_batch(rows)
 
     def units(self) -> Iterator[UnitSpec]:
         index = 0

@@ -344,3 +344,12 @@ def test_stop_on_empty_page_survives_a_server_page_cap() -> None:
 
     assert fetched == [1, 2]
     assert make_source().fetch(next(iter(make_source().units()))).exhausted is True
+
+
+@respx.mock
+def test_a_field_missing_from_the_first_record_is_kept() -> None:
+    respx.get("https://api.test/items").respond(json=[{"id": 1}, {"id": 2, "coupon": "X"}])
+    source = make_source()
+    result = source.fetch(next(iter(source.units())))
+    assert result.batch is not None
+    assert result.batch.to_pylist() == [{"id": 1, "coupon": None}, {"id": 2, "coupon": "X"}]

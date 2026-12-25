@@ -71,7 +71,7 @@ class DuckDBSink:
             con.execute("BEGIN")
             con.execute(f"DELETE FROM {table} WHERE EXISTS (SELECT 1 FROM staging s WHERE {keys})")
             con.execute(
-                f"INSERT INTO {table} SELECT {col_list} FROM staging "
+                f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM staging "
                 f"QUALIFY row_number() OVER "
                 f"(PARTITION BY {partition} ORDER BY {_quote_ident(_SEQ_COL)} DESC) = 1"
             )

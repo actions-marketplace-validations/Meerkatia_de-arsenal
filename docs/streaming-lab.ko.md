@@ -18,7 +18,7 @@
   - `bike`: 따릉이 대여소 상태(`bikeList`). 폴링마다 대여소 하나당 메시지 하나.
   - `commerce`: 실시간 상권현황(OA-22385). 주요 장소의 업종별 카드 결제(신한카드)를 10분마다 갱신합니다. 카드 혜택 카테고리(카페, 편의점, 영화 ...)와 맞춰 볼 테이블입니다.
   - `parking`: 시영주차장 실시간 주차대수(OA-21709). 주차장별 남은 자리.
-  - `culture`, `prices`: 하루 한 번 가져옵니다. 문화행사 정보(공연, 전시: 문화 할인 혜택용)와 생필품 농수축산물 가격(할인이 원으로 얼마인지 계산용). 모델 `culture_events_current`, `market_prices_latest`가 가장 최근 스냅샷만 남깁니다.
+  - `culture`, `prices`: 하루 한 번 가져옵니다. 문화행사 정보(공연, 전시: 문화 할인 혜택용)와 생필품 농수축산물 가격(할인이 원으로 얼마인지 계산용). 모델 `culture_events_current`, `market_prices_latest`가 가장 최근 스냅샷만 남깁니다. 물가 API는 조사일 순서만 지켜서 페이지끼리 겹칩니다. 실제로 받은 5,000건 중 서로 다른 기록은 3,400~3,800건 정도였습니다. 모델이 반복된 기록을 빼고, 페이지 사이에서 빠진 기록은 이후 폴링에서 들어올 때까지 비어 있습니다.
   이 네 피드는 API 레코드를 JSON 문자열 `payload` 컬럼에 통째로 둡니다. 모델이 거기서 필드를 꺼내므로, 제공처가 필드 이름을 바꿔도 원천 테이블은 그대로이고 모델 파일만 고치면 됩니다.
 - **Hasta**([streams/](../examples/streaming-lab/streams/)): 피드마다 Kafka에서 Iceberg로 가는 스트림 하나. 오프셋은 Hasta 체크포인트에 있고, 배치마다 배치 ID가 붙은 스냅샷 하나를 만들기 때문에 커밋 직후 죽은 러너가 같은 배치를 두 번 넣지 않습니다.
 - **카탈로그**: `LAB_CATALOG=local`(기본)은 MinIO 위에 Apache REST 카탈로그 fixture를 띄우고, `LAB_CATALOG=r2`는 Cloudflare R2 Data Catalog(대시보드 이름은 "Basin Catalog")를 씁니다. Hasta, Spark, fons가 모두 카탈로그를 `lab`이라 불러서 SQL 파일 하나가 Spark와 DuckDB에서 그대로 돕니다.
@@ -50,9 +50,18 @@ cd examples/streaming-lab
  "bike_shortage_rows_spark": 94, "bike_shortage_rows_duckdb": 94, "bike_shortage_same": true, "ok": true}
 ```
 
-`./lab.sh all`은 다섯 피드로 3분 26초(따릉이만 있을 때 57초) 걸렸습니다. 대기 중 메모리는 Spark 570 MB, 카탈로그 215 MB, Redpanda 150 MB, MinIO 75 MB이고, `./lab.sh transform`이 도는 동안 Spark 드라이버가 하나 더(최대 1 GB) 뜹니다. 모든 이미지에 `arm64` 빌드가 있어 ARM 서버(Oracle Ampere)에서도 돕니다.
+`./lab.sh all`은 다섯 피드로 3분 26초(따릉이만 있을 때 57초) 걸렸습니다. 대기 중 메모리는 Spark 570 MB, 카탈로그 215 MB, Redpanda 150 MB, MinIO 75 MB이고, `./lab.sh transform`은 이미 떠 있는 Spark Connect 서버에서 돕니다. 모든 이미지에 `arm64` 빌드가 있어 ARM 서버(Oracle Ampere)에서도 돕니다.
 
 처음 만든 `bike_station_5m.sql`은 `sum(bikes)`를 썼고 검증이 실패했습니다. DuckDB는 BIGINT 합계를 HUGEINT로 만들어 DOUBLE로 돌려주고, Spark는 BIGINT로 둡니다. 지금은 합계를 CAST합니다. 여러 엔진에서 돌릴 SQL은 결과 타입을 SQL에서 고정하세요.
+
+## 잘못된 결과는 테이블에 올라가지 않습니다
+
+`./lab.sh transform`은 모델을 `libra publish`로 돌립니다([models.yaml](../examples/streaming-lab/models.yaml)). 모델마다 테이블 옆에 먼저 만들어 검사하고, 통과한 결과만 테이블을 바꿉니다. 2026-12-25에 돌고 있는 실습 환경에서 확인한 것은 다음과 같습니다.
+
+- **제공처가 필드 이름을 바꾼 경우.** `AREA_SH_PAYMENT_CNT`의 이름이 바뀐 상권 레코드 6건을 넣었습니다. 다시 만든 테이블에는 예전 값이 남아 있었지만 새 행 6건의 `payments_max`가 모두 비어 있었습니다. `commerce_area_10m`은 막혔고 정상이던 6행이 그대로 남았습니다. 이 필드를 쓰지 않는 `commerce_type_10m`은 게시됐습니다. SQL이 두 이름을 모두 읽게 고치자 다음 실행에서 12행이 값과 함께 게시됐습니다.
+- **조인 때문에 행이 두 배가 된 경우.** `bike_station_5m`은 중복 키 600개로 막혔고, 이 테이블을 읽는 `bike_shortage`는 건너뛰었습니다.
+
+막힌 결과는 다음 실행 전까지 `<테이블>__libra_audit`에 남아 있습니다. 의도한 변경이면 막은 지표를 적어 `./lab.sh transform commerce --accept columns_removed`처럼 다시 돌립니다. `./lab.sh databricks models`는 아직 이 검사 없이 Delta 테이블을 바꿉니다.
 
 ## 실제 서울 데이터
 

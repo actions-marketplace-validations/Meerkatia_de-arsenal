@@ -1,13 +1,13 @@
 [project]
 name = "de-libra"
-version = "1.7.0"
+version = "1.8.0"
 description = "Libra — run the old and new SQL inside your warehouse and compare the results in aggregate, without raw rows leaving it"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "arsenal-core>=1.7,<1.8",
+    "arsenal-core>=1.8,<1.9",
     "duckdb>=1.0",
     "pydantic>=2",
     "pyyaml>=6",
@@ -30,6 +30,7 @@ databricks = ["databricks-sql-connector>=3", "pyarrow>=17"]
 snowflake = ["snowflake-connector-python>=3"]
 redshift = ["psycopg[binary]>=3.1"]
 trino = ["trino>=0.330"]
+spark = ["pyspark-client>=4.0"]
 presto = ["presto-python-client>=0.8"]
 
 [project.urls]

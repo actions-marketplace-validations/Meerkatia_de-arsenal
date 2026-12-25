@@ -11,9 +11,9 @@ from collections.abc import Iterator
 from typing import Any, cast
 
 import httpx
-import pyarrow as pa
 
 from arsenal_core.errors import FatalError, classify_http_status
+from arsenal_core.io.records import records_to_batch
 from arsenal_core.ratelimit import Clock, TokenBucket
 from arsenal_core.spec.models import RestSourceSpec
 from arsenal_core.state import SOURCE_EXHAUSTED, UnitSpec
@@ -196,7 +196,7 @@ class RestSource:
         self._raise_for_status(resp)
         resp_json = self._parse_json(resp)
         rows = self._extract_rows(resp_json)
-        batch = pa.RecordBatch.from_pylist(rows) if rows else None
+        batch = records_to_batch(rows) if rows else None
         if p.mode == "cursor":
             if p.cursor_path is None:
                 # model_validator가 cursor 모드에서 보장하지만, assert는 python -O로
@@ -231,7 +231,7 @@ class RestSource:
             )
         self._raise_for_status(resp)
         rows = self._extract_rows(self._parse_json(resp))
-        batch = pa.RecordBatch.from_pylist(rows) if rows else None
+        batch = records_to_batch(rows) if rows else None
         next_cursor = _next_from_link_header(resp)
         self._pending_cursor = next_cursor
         self._cursor_exhausted = next_cursor is None

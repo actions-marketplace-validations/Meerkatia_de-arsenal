@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -18,6 +19,9 @@ from libra.contract import load as load_contract
 from libra.contract import score
 from libra.engines import DEFAULT_TIMEOUT_SECONDS, connect
 from libra.html import render as render_html
+from libra.publish import load_spec
+from libra.publish import publish as publish_models
+from libra.publish import render as render_publish
 from libra.report import failed, parse_conditions, to_json, to_markdown, to_text
 from libra.sources import clean, load_pair
 
@@ -161,6 +165,58 @@ def diff(
     render = {Format.text: to_text, Format.json: to_json, Format.markdown: to_markdown}[output]
     typer.echo(render(report, failures))
     if failures:
+        raise typer.Exit(EXIT_FAILURES)
+
+
+class PublishFormat(StrEnum):
+    text = "text"
+    json = "json"
+
+
+@app.command()
+def publish(
+    spec: Annotated[Path, typer.Argument(help="YAML file listing the models, in build order.")],
+    model: Annotated[
+        list[str] | None,
+        typer.Option("--model", help="Only this model: its table or SQL file. Repeatable."),
+    ] = None,
+    accept: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--accept",
+            help="Let this metric pass for this run, e.g. columns_removed. Repeatable.",
+        ),
+    ] = None,
+    check_only: Annotated[
+        bool, typer.Option("--check-only", help="Build and check, but publish nothing.")
+    ] = False,
+    output: Annotated[
+        PublishFormat, typer.Option("--format", help="Report format.")
+    ] = PublishFormat.text,
+) -> None:
+    """Build each model beside its table, check it, and replace the table only if it passes.
+
+    Exit 0 when every model was published, 1 when one was blocked, 2 when one failed to run.
+    """
+    try:
+        outcomes = publish_models(
+            load_spec(spec),
+            spec.resolve().parent,
+            only=model or [],
+            accept=accept or [],
+            check_only=check_only,
+        )
+    except ArsenalError as e:
+        typer.echo(f"libra: {e}", err=True)
+        raise typer.Exit(EXIT_TOOL_ERROR) from e
+    if output is PublishFormat.json:
+        typer.echo(json.dumps([o.row() for o in outcomes], ensure_ascii=False, indent=2))
+    else:
+        typer.echo(render_publish(outcomes))
+    statuses = {o.status for o in outcomes}
+    if "failed" in statuses:
+        raise typer.Exit(EXIT_TOOL_ERROR)
+    if "blocked" in statuses:
         raise typer.Exit(EXIT_FAILURES)
 
 

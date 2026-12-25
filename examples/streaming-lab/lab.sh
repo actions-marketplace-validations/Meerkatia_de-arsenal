@@ -7,7 +7,8 @@
 #                                  #   SEOUL_API_KEY=... ./lab.sh feed bike --real (runs on)
 #                                  #   SEOUL_API_KEY=... ./lab.sh feed commerce --probe (one call)
 #   ./lab.sh stream FEED [N]       # Hasta: topic -> lab.seoul.<feed>_raw, at most N batches (20)
-#   ./lab.sh transform [FEED]      # Spark SQL models of one feed (default: every feed with data)
+#   ./lab.sh transform [FEED] [args]   # Spark SQL models of one feed (default: every feed with
+#                                  #   data), checked before they replace their tables (libra publish)
 #   ./lab.sh check                 # check.py: exactly once per feed, Spark == DuckDB
 #   ./lab.sh libra                 # Libra: changing the shortage threshold, on Spark and in fons
 #   ./lab.sh sql "<query>"         # fons sql against the lab (sources lab and spark)
@@ -34,7 +35,9 @@ export LAB_S3_KEY="${LAB_S3_KEY:-lab}"
 export LAB_S3_SECRET="${LAB_S3_SECRET:-lab-secret-change-me}"
 export FONS_HOME="${FONS_HOME:-$LAB_STATE_DIR/fons}"
 export FONS="${FONS:-fons}"
+export LAB_SPARK_REMOTE="${LAB_SPARK_REMOTE:-sc://localhost:15002}"
 ICEBERG_VERSION="${ICEBERG_VERSION:-1.10.1}"
+SPARK_CLIENT_VERSION=4.0.1  # the server's version in compose.yaml
 MAVEN_HOSTS=(https://repo1.maven.org/maven2 https://repo.maven.apache.org/maven2)
 COMPOSE=(docker compose -f "$LAB/compose.yaml")
 FEEDS=(bike commerce parking culture prices)
@@ -193,22 +196,48 @@ cmd_stream() {
   uv run --project "$REPO" hasta run "$LAB/streams/$feed.yaml" --max-batches "$batches"
 }
 
-has_raw() {
-  "${COMPOSE[@]}" exec -T spark /opt/spark/bin/spark-sql --silent \
-    -e "DESCRIBE TABLE lab.seoul.$(raw_table "$1")" >/dev/null 2>&1
+# The feeds that have a raw table, asked over Spark Connect: LAB_SPARK_REMOTE may point at a
+# Spark that this compose project does not run.
+feeds_with_raw() {
+  local feed pairs=()
+  for feed in "${FEEDS[@]}"; do pairs+=("$feed=lab.seoul.$(raw_table "$feed")"); done
+  uv run --project "$REPO" --with "pyspark-client==$SPARK_CLIENT_VERSION" python - "${pairs[@]}" <<'PY'
+import os
+import socket
+import sys
+from urllib.parse import urlsplit
+
+from pyspark.sql import SparkSession
+
+remote = os.environ["LAB_SPARK_REMOTE"]
+try:  # the client itself retries for minutes before it says the server is not there
+    at = urlsplit(remote)
+    socket.create_connection((at.hostname, at.port or 15002), timeout=10).close()
+except OSError as exc:
+    sys.exit(f"no Spark Connect server at {at.hostname}:{at.port or 15002} ({exc})")
+spark = SparkSession.builder.remote(remote).getOrCreate()
+for pair in sys.argv[1:]:
+    feed, table = pair.split("=")
+    if spark.catalog.tableExists(table):
+        print(feed)
+PY
 }
 
 cmd_transform() {
-  local feeds=("$@") feed model
-  if [[ ${#feeds[@]} -eq 0 ]]; then feeds=("${FEEDS[@]}"); fi
+  local feeds=() feed model wanted=() found
+  while [[ $# -gt 0 && "$1" != --* ]]; do feeds+=("$1"); shift; done
+  if [[ ${#feeds[@]} -eq 0 ]]; then
+    found="$(feeds_with_raw)"  # on its own line, so a Spark that is down stops the script
+    for feed in $found; do feeds+=("$feed"); done
+  fi
+  [[ ${#feeds[@]} -gt 0 ]] || { echo "no raw table yet: run ./lab.sh stream FEED first" >&2; exit 2; }
   for feed in "${feeds[@]}"; do
-    if [[ $# -eq 0 ]] && ! has_raw "$feed"; then continue; fi
-    for model in $(models "$feed"); do
-      say "Spark: sql/$model.sql"
-      "${COMPOSE[@]}" exec -T spark /opt/spark/bin/spark-sql --silent -f "/lab/sql/$model.sql" \
-        2> >(grep -v -E 'WARN|^$|Spark Web UI|Spark master|Spark Connect' >&2 || true)
-    done
+    for model in $(models "$feed"); do wanted+=(--model "$model"); done
   done
+  # Built beside each table, checked, then published (models.yaml). Exit 1: one was blocked.
+  say "libra publish: ${feeds[*]}"
+  uv run --project "$REPO" --with "pyspark-client==$SPARK_CLIENT_VERSION" \
+    libra publish "$LAB/models.yaml" "${wanted[@]}" "$@"
 }
 
 cmd_check() {
@@ -279,5 +308,5 @@ case "${1:-}" in
   all) cmd_all ;;
   down) "${COMPOSE[@]}" down ;;
   clean) "${COMPOSE[@]}" down -v; rm -rf "$LAB_STATE_DIR" ;;
-  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

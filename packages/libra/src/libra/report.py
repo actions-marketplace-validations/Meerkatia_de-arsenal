@@ -9,7 +9,7 @@ import json
 import math
 import operator
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -42,24 +42,28 @@ class Condition:
         return f"{self.metric}{self.operator}{self.threshold:g}"
 
 
-def parse_conditions(texts: list[str]) -> list[Condition]:
+def parse_conditions(texts: Sequence[str], option: str = "--fail-on") -> list[Condition]:
     conditions: list[Condition] = []
     for text in texts:
         for part in filter(None, (p.strip() for p in text.split(","))):
             match = CONDITION.match(part)
             if match is None:
-                raise FatalError(f"--fail-on {part!r}: expected e.g. dup_keys>0")
+                raise FatalError(f"{option} {part!r}: expected e.g. dup_keys>0")
             conditions.append(Condition(match[1], match[2], float(match[3])))
     return conditions
 
 
-def failed(report: Report, conditions: list[Condition]) -> list[str]:
-    metrics = report.metrics()
+def failed(
+    report: Report,
+    conditions: list[Condition],
+    extra: Mapping[str, float] | None = None,
+    option: str = "--fail-on",
+) -> list[str]:
+    metrics = {**report.metrics(), **(extra or {})}
     unknown = [c.metric for c in conditions if c.metric not in metrics]
     if unknown:
         raise FatalError(
-            f"--fail-on refers to {', '.join(unknown)}; "
-            f"available here: {', '.join(sorted(metrics))}"
+            f"{option} refers to {', '.join(unknown)}; available here: {', '.join(sorted(metrics))}"
         )
     return [str(c) for c in conditions if OPERATORS[c.operator](metrics[c.metric], c.threshold)]
 

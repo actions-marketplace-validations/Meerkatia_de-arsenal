@@ -8,10 +8,50 @@ commands, options, spec fields, exit codes, storage formats and state files
 change incompatibly only in a new major version. Packages marked
 experimental (Pilum, Vigil, Libra) are outside that promise until they say
 otherwise. Every internal dependency is pinned to the current minor
-(`>=1.7,<1.8`), so all packages are installed and upgraded together.
+(`>=1.8,<1.9`), so all packages are installed and upgraded together.
 Before 1.0.0, the minor was the breaking axis.
 
 ## [Unreleased]
+
+## [1.8.0] - 2026-12-26
+
+### Added
+
+- **Libra:** `libra publish models.yaml` builds each SQL model beside its table, compares the
+  result with the current table and replaces the table only if it passes. By default it blocks
+  on no rows, rows down by more than half, removed or retyped columns, a column gone NULL
+  (in every row or in all new rows), and NULL or duplicate keys. Models that read a blocked one
+  are skipped. Engines: Spark over Spark Connect (`pip install "de-libra[spark]"`; Iceberg
+  tested) and DuckDB. `libra diff` still never writes.
+- **Streaming lab:** `./lab.sh transform` runs the models through `libra publish`, in the Spark
+  Connect server that is already running instead of a second driver.
+- **Hasta:** `on_bad_message: quarantine` on a Kafka source. A message that is not a JSON
+  object, that breaks the contract's types or nullability, or whose event time cannot be read
+  is kept in the DLQ with its offset and the reason, and the stream goes on. Before, one such
+  message stopped the stream at that offset on every run. `fail` stays the default.
+- **Hasta:** `hasta status` asks the Kafka broker how far behind the stream is: records
+  behind per partition and how long the oldest one has waited (`backlog`). A stream that keeps
+  committing but falls behind is now `lagging`, and a quiet topic with nothing waiting is no
+  longer `lagging` because its last commit is old. `--offline` keeps the old behaviour.
+
+### Fixed
+
+- **Streaming lab:** the live price feed repeats records across pages (up to 3 copies), and
+  `market_prices_latest` counted each copy. It now keeps one and is checked on `record_id`. The
+  mock feeds repeat records the way the live ones do, and the feed stops if the fields that
+  make a `record_id` are all missing instead of giving every record the same one.
+- **Streaming lab:** `./lab.sh transform` without a feed looked for raw tables in the lab's own
+  Spark container even when `LAB_SPARK_REMOTE` named another server. It now asks that server.
+- **Hasta:** a field missing from the first message of a Kafka batch was dropped from the
+  whole batch. Every field of every message is now a column.
+- **Pugio, Hasta:** a REST or dlt page (and a Hasta `rest_poll` response) kept only the fields
+  of its first record. A field that first appeared in a later record was dropped for the whole
+  page, with no warning. Every field is now loaded, and records without it get null. A DuckDB
+  or Postgres table that was created without such a column now stops the run and names the
+  column, as it already did when the first record had it: add the column with `ALTER TABLE`,
+  then run again. Pages loaded before the upgrade are not re-read by themselves.
+- **Pugio:** the DuckDB sink matched columns by position. A page whose fields came in another
+  order could put values in the wrong columns; it now matches them by name.
 
 ## [1.7.0] - 2026-12-25
 

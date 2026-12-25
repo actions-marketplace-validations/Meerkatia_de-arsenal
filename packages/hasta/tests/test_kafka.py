@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,13 +12,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from hasta.model import BatchLimits, CommittedBatch, StreamPosition
-from hasta.runner import StreamRunner
+from hasta.runner import StreamRunner, build_source
 from hasta.sink import PugioStreamingSink
 from hasta.sources.kafka import KafkaRecord, KafkaSource, PartitionEnd
 from hasta.spec import KafkaSourceSpec, StreamSpec
+from hasta.status import read_backlog, stream_status
 from pydantic import ValidationError
 
-from arsenal_core.errors import FatalError
+from arsenal_core.errors import FatalError, RetryableError
 from arsenal_core.execution import OutputProof
 from arsenal_core.state import StateStore
 
@@ -40,6 +42,7 @@ class FakeKafka:
         self.positions: dict[int, int] = {}
         self.eof_sent: set[int] = set()
         self.closed = False
+        self.stamps: dict[tuple[int, int], int | None] = {}
 
     def produce(self, partition: int, value: object, key: str | None = None) -> int:
         offset = self.ends[partition]
@@ -80,7 +83,8 @@ class FakeKafka:
                         out.append(PartitionEnd(partition, position))
                     continue
                 key, value = self.logs[partition][position]
-                out.append(KafkaRecord(partition, position, key, value, 1_700_000_000_000))
+                stamp = self.stamps.get((partition, position), 1_700_000_000_000)
+                out.append(KafkaRecord(partition, position, key, value, stamp))
                 self.positions[partition] = position + 1
                 progressed = True
                 if len(out) >= count:
@@ -230,7 +234,7 @@ def test_a_partition_added_later_starts_at_its_oldest_offset() -> None:
 def test_non_json_values_fail_unless_raw() -> None:
     fake = FakeKafka(partitions=1)
     fake.produce(0, b"not json")
-    with pytest.raises(FatalError, match="partition 0 offset 0 is not JSON"):
+    with pytest.raises(FatalError, match="partition 0 offset 0 is not JSON; use on_bad_message"):
         source(fake).poll(None, LIMITS)
     batch = source(fake, value_format="raw").poll(None, LIMITS)
     assert batch.events.column("value").to_pylist() == ["not json"]
@@ -352,3 +356,263 @@ def test_a_crash_between_write_and_commit_replays_the_same_batch(tmp_path: Path)
     assert sink.writes[1] == sink.writes[2]
     assert sink.writes[3] == sink.writes[4]
     assert len(sink.writes) == len(set(sink.writes)) + 2
+
+
+# -- on_bad_message: quarantine ----------------------------------------------
+
+CONTRACT = {
+    "on_violation": "quarantine",
+    "allow_extra": True,
+    "columns": [
+        {"name": "id", "type": "int64", "nullable": False},
+        {"name": "note", "type": "string", "nullable": True},
+    ],
+}
+
+BAD_VALUES: list[object] = [
+    b"not json",
+    b"\xff\xfe",
+    b"[1, 2]",
+    b"",
+    {"_kafka_offset": 1, "id": 1},
+    {"id": "abc"},
+    {"id": None},
+    {"note": "no id"},
+    {"id": 1, "note": 7},
+]
+
+
+def quarantine_spec(tmp_path: Path, **stream: object) -> StreamSpec:
+    raw = stream_spec(tmp_path, on_bad_message="quarantine").model_dump(mode="json", by_alias=True)
+    raw["contract"] = CONTRACT
+    raw["stream"].update(stream)
+    return StreamSpec.model_validate(raw)
+
+
+def run_spec(spec: StreamSpec, fake: FakeKafka, batches: int = 1) -> Any:
+    built = StreamRunner(spec, source=build_source(spec, client=fake), sleep=lambda _: None)
+    try:
+        return built.run(max_batches=batches)
+    finally:
+        built.close()
+
+
+def dlq_messages(tmp_path: Path) -> list[dict[str, Any]]:
+    files = sorted((tmp_path / "state" / "dlq" / "orders").glob("*-messages.parquet"))
+    tables: list[pa.Table] = [pq.read_table(f) for f in files]  # pyright: ignore[reportUnknownMemberType]
+    rows: list[dict[str, Any]] = [row for table in tables for row in table.to_pylist()]
+    return sorted(rows, key=lambda r: (r["_kafka_partition"], r["_kafka_offset"]))
+
+
+def test_bad_messages_are_set_aside_and_the_stream_goes_on(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1, "note": "a"})
+    for value in BAD_VALUES:
+        fake.produce(0, value)
+    fake.produce(0, {"id": 2})
+    spec = quarantine_spec(tmp_path)
+
+    report = run_spec(spec, fake, batches=3)
+
+    assert report.quarantined == len(BAD_VALUES)
+    assert sorted(r["id"] for r in read_out(tmp_path)) == [1, 2]
+    kept = dlq_messages(tmp_path)
+    assert [r["_kafka_offset"] for r in kept] == list(range(1, 1 + len(BAD_VALUES)))
+    reasons = [r["reason"] for r in kept]
+    assert reasons[:4] == ["is not JSON", "is not JSON", "is not a JSON object"] + [
+        "is not a JSON object"
+    ]
+    assert "reserved" in reasons[4]
+    assert reasons[5:] == [
+        "field 'id' is not int64",
+        "field 'id' is missing or null",
+        "field 'id' is missing or null",
+        "field 'note' is not string",
+    ]
+    assert kept[0]["value"] == "not json"
+    assert kept[1]["value"] is None and kept[1]["value_base64"] == "//4="
+
+
+def test_a_batch_of_only_bad_messages_moves_the_checkpoint(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, b"nope")
+    spec = quarantine_spec(tmp_path)
+    assert run_spec(spec, fake).quarantined == 1
+    fake.produce(0, {"id": 5})
+    assert run_spec(spec, fake).quarantined == 0
+    assert [r["id"] for r in read_out(tmp_path)] == [5]
+
+
+def test_a_bad_event_time_is_set_aside(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1, "at": "2026-12-25T00:00:00+00:00"})
+    fake.produce(0, {"id": 2, "at": "yesterday"})
+    fake.produce(0, {"id": 3})
+    spec = quarantine_spec(tmp_path, event_time={"field": "at"})
+    assert run_spec(spec, fake).quarantined == 2
+    assert [r["id"] for r in read_out(tmp_path)] == [1]
+
+
+def test_a_replay_sets_the_same_messages_aside_once(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    fake.produce(0, b"nope")
+    spec = quarantine_spec(tmp_path)
+    store = StateStore(tmp_path / "state" / "orders.db")
+    sink = CrashAfterWrite(PugioStreamingSink(spec.sink), crash_on={1})
+    src = build_source(spec, client=fake)
+    with pytest.raises(RuntimeError, match="simulated"):
+        StreamRunner(spec, source=src, sink=sink, store=store).run_once()
+    fake.produce(0, b"later")
+    StreamRunner(spec, source=src, sink=sink, store=store).run_once()
+
+    assert sink.writes[0] == sink.writes[1]
+    assert [r["_kafka_offset"] for r in dlq_messages(tmp_path)] == [1]
+    assert [r["id"] for r in read_out(tmp_path)] == [1]
+
+
+def test_fail_stays_the_default_and_keeps_the_revision(tmp_path: Path) -> None:
+    default = stream_spec(tmp_path)
+    assert default.source.type == "kafka" and default.source.on_bad_message == "fail"
+    assert "on_bad_message" not in default.revision_payload()["source"]
+    changed = stream_spec(tmp_path, on_bad_message="quarantine").revision_payload()
+    assert changed["source"]["on_bad_message"] == "quarantine"
+    with pytest.raises(ValidationError, match="needs value_format: json"):
+        source_spec(value_format="raw", on_bad_message="quarantine")
+
+
+def test_a_field_missing_from_the_first_message_is_kept() -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    fake.produce(0, {"id": 2, "coupon": "X"})
+    events = source(fake).poll(None, LIMITS).events
+    assert events.column("coupon").to_pylist() == [None, "X"]
+    assert events.column_names[-4:] == [
+        "_kafka_partition",
+        "_kafka_offset",
+        "_kafka_timestamp",
+        "_kafka_key",
+    ]
+
+
+def test_mixed_types_in_an_undeclared_field_name_the_field() -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    fake.produce(0, {"id": "x"})
+    with pytest.raises(FatalError, match="kafka field 'id' has values of different types"):
+        source(fake).poll(None, LIMITS)
+
+
+# -- backlog -----------------------------------------------------------------
+
+
+def at(partition_offsets: dict[str, int]) -> StreamPosition:
+    return StreamPosition({"offsets": partition_offsets})
+
+
+def test_backlog_counts_what_waits_and_finds_the_oldest() -> None:
+    fake = FakeKafka()
+    for i in range(6):
+        fake.produce(i % 2, {"id": i})
+    fake.stamps = {(0, 1): 5_000, (1, 2): 4_000, (0, 0): 1}
+    src = source(fake)
+
+    backlog = src.backlog(at({"0": 1, "1": 2}))
+
+    assert (backlog.behind, backlog.lost) == (3, 0)
+    assert {p: b.behind for p, b in backlog.partitions.items()} == {0: 2, 1: 1}
+    assert backlog.oldest_timestamp_ms == 4_000  # not (0, 0), which was already read
+    assert fake.positions == {}
+
+    done = src.backlog(at({"0": 3, "1": 3}))
+    assert (done.behind, done.oldest_timestamp_ms) == (0, None)
+
+
+def test_backlog_without_a_checkpoint_follows_start() -> None:
+    fake = FakeKafka(partitions=1)
+    for i in range(4):
+        fake.produce(0, {"id": i})
+    assert source(fake).backlog(None).behind == 4
+    assert source(fake, start="latest").backlog(None).behind == 0
+
+
+def test_backlog_reports_offsets_lost_to_retention() -> None:
+    fake = FakeKafka(partitions=1)
+    for i in range(5):
+        fake.produce(0, {"id": i})
+    fake.low[0] = 3
+    backlog = source(fake).backlog(at({"0": 1}))
+    assert (backlog.behind, backlog.lost) == (2, 2)
+
+
+def test_backlog_with_only_markers_or_no_timestamps_has_no_oldest() -> None:
+    fake = FakeKafka(partitions=1)
+    fake.marker(0)
+    assert source(fake).backlog(at({"0": 0})).oldest_timestamp_ms is None
+    fake.produce(0, {"id": 1})
+    fake.stamps = {(0, 1): None}
+    assert source(fake).backlog(at({"0": 0})).oldest_timestamp_ms is None
+
+
+def status_of(spec: StreamSpec, tmp_path: Path, fake: FakeKafka) -> dict[str, Any]:
+    store = StateStore(tmp_path / "state" / "orders.db")
+    try:
+        # An hour after the last commit, so only the backlog can make the stream healthy.
+        later = datetime.now(UTC) + timedelta(hours=1)
+        backlog = read_backlog(spec, store, client=fake, now=later)
+        return stream_status(spec, store, now=later, backlog=backlog)
+    finally:
+        store.close()
+
+
+def test_status_judges_a_quiet_topic_healthy_and_a_waiting_one_lagging(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    spec = quarantine_spec(tmp_path)
+    run_spec(spec, fake)
+
+    quiet = status_of(spec, tmp_path, fake)
+    assert quiet["health"]["status"] == "healthy"
+    assert quiet["backlog"]["records_behind"] == 0
+
+    fake.produce(0, {"id": 2})
+    waiting = status_of(spec, tmp_path, fake)
+    assert waiting["health"]["status"] == "lagging" and waiting["health"]["alert"]
+    assert "1 record(s) behind; the oldest has waited" in waiting["health"]["reasons"][0]
+    assert waiting["backlog"]["partitions"]["0"] == {
+        "position": 1,
+        "end": 2,
+        "behind": 1,
+        "lost": 0,
+    }
+
+
+def test_status_alerts_on_set_aside_messages_until_the_file_is_removed(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, b"nope")
+    spec = quarantine_spec(tmp_path)
+    run_spec(spec, fake)
+
+    health = status_of(spec, tmp_path, fake)
+    assert health["health"]["status"] == "failing"
+    assert health["health"]["reasons"][0].startswith("1 bad message(s) set aside")
+    assert (health["batches"]["dlq"], health["batches"]["dlq_messages"]) == (1, 1)
+
+    for path in (tmp_path / "state" / "dlq" / "orders").iterdir():
+        path.unlink()
+    assert status_of(spec, tmp_path, fake)["health"]["status"] == "healthy"
+
+
+class DeadBroker(FakeKafka):
+    def partitions(self, topic: str) -> list[int]:
+        raise RetryableError("kafka metadata request failed: KafkaException")
+
+
+def test_an_unreachable_broker_is_reported_and_the_last_commit_judged(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    spec = quarantine_spec(tmp_path)
+    run_spec(spec, fake)
+    status = status_of(spec, tmp_path, DeadBroker())
+    assert "metadata request failed" in status["backlog"]["error"]
+    assert status["health"]["status"] == "lagging"

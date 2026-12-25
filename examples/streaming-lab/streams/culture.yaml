@@ -13,6 +13,7 @@ source:
   topic: seoul.culture_events
   start: earliest
   value_format: json
+  on_bad_message: quarantine   # keep a broken message in the DLQ and go on
 stream:
   name: culture_events
   poll_interval_seconds: 1

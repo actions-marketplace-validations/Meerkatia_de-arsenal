@@ -1,0 +1,28 @@
+# The lab's Spark models, in build order, for `libra publish` (./lab.sh transform). Each is built
+# beside its table and checked; the table changes only if every condition stays false.
+#
+# On top of the defaults (no rows, rows down by more than half, a column removed, retyped or
+# gone NULL, and with a key: NULL or duplicate keys), `block_on` adds conditions and `accept`
+# drops one for good.
+name: streaming-lab
+state_dir: ${LAB_STATE_DIR}
+engine:
+  type: spark
+  remote: ${LAB_SPARK_REMOTE}
+models:
+  - sql: sql/bike_station_5m.sql
+    key: [station_id, bucket_ms]
+  - sql: sql/bike_shortage.sql
+    key: [station_id]
+    # Stations short of bikes come and go; none at all is good news.
+    accept: [rows_after, rows_drop_pct]
+  - sql: sql/commerce_area_10m.sql
+    key: [area, bucket_ms]
+  - sql: sql/commerce_type_10m.sql
+    key: [area, bucket_ms, category, subcategory]
+  - sql: sql/parking_free_5m.sql
+    key: [parking_id, bucket_ms]
+  - sql: sql/culture_events_current.sql
+    key: [record_id]
+  - sql: sql/market_prices_latest.sql
+    key: [record_id]

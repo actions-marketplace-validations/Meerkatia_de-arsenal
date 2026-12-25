@@ -13,6 +13,7 @@ source:
   topic: seoul.market_prices
   start: earliest
   value_format: json
+  on_bad_message: quarantine   # keep a broken message in the DLQ and go on
 stream:
   name: market_prices
   poll_interval_seconds: 1

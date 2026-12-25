@@ -137,3 +137,25 @@ def test_binder_error_is_fatal(tmp_path: Path) -> None:
     sink.write(u1, pa.RecordBatch.from_pylist([{"id": 1, "v": "a"}]))
     with pytest.raises(FatalError):
         sink.write(u2, pa.RecordBatch.from_pylist([{"id": 1, "x": "z", "y": 2}]))
+
+
+def test_columns_are_matched_by_name_not_position(tmp_path: Path) -> None:
+    sink, db_path = make_sink(tmp_path)
+    sink.write(make_unit("a"), pa.RecordBatch.from_pylist([{"id": 1, "price": 10, "qty": 2}]))
+    # An API that sends the same fields in another order, then leaves one out.
+    sink.write(make_unit("b"), pa.RecordBatch.from_pylist([{"id": 2, "qty": 3, "price": 20}]))
+    sink.write(make_unit("c"), pa.RecordBatch.from_pylist([{"qty": 4, "id": 3}]))
+
+    assert sorted(readback(db_path), key=lambda r: str(r["id"])) == [
+        {"id": 1, "price": 10, "qty": 2},
+        {"id": 2, "price": 20, "qty": 3},
+        {"id": 3, "price": None, "qty": 4},
+    ]
+
+
+def test_a_column_the_table_lacks_stops_the_write_and_is_named(tmp_path: Path) -> None:
+    sink, db_path = make_sink(tmp_path)
+    sink.write(make_unit("a"), pa.RecordBatch.from_pylist([{"id": 1}]))
+    with pytest.raises(FatalError, match="coupon"):
+        sink.write(make_unit("b"), pa.RecordBatch.from_pylist([{"id": 2, "coupon": "X"}]))
+    assert readback(db_path) == [{"id": 1}]
