@@ -158,15 +158,16 @@ conditions on the new result apply.
 
 `--check-only` builds and checks without publishing. `--model NAME` runs one model.
 `--format json` suits an agent. Models that read from a blocked or failed model are skipped;
-the others still run. Exit 0 when every model was published, 1 when one was blocked, 2 when
-one could not run. Each result is recorded in `<state_dir>/<name>.libra.db` (SQLite) with the
+the others still run. Exit 0 when every model was published or had nothing new,
+1 when one was blocked, 2 when one could not run. Each result is recorded in `<state_dir>/<name>.libra.db` (SQLite) with the
 Iceberg snapshot before and after, so a published table can be put back with
 `CALL <catalog>.system.set_current_snapshot('<schema>.<table>', <before_snapshot>)`.
 
 What it does not do:
 
 - It writes the result twice, once to the audit table and once to the table.
-- It rebuilds the whole table each time; there are no incremental models.
+- Without an `incremental` block it rebuilds the whole table each time. Incremental models need
+  Spark and Iceberg; DuckDB keeps no snapshots to tell which rows are new.
 - A source that stops sending rows is not noticed: the table is then the same as before.
 - With Iceberg it checks that nobody else wrote the table during the check, just before it
   publishes. A write in the moment between is overwritten, as with the plain statement.
@@ -174,6 +175,54 @@ What it does not do:
 - Databricks and Snowflake are not supported as publish engines yet.
 - `[spark]` installs `pyspark-client`. It is the same Python module as the full `pyspark`, so
   keep the two in separate environments.
+
+### Rebuild only what changed
+
+A model that groups an append-only Iceberg table by a time window can say so, and then only the
+windows that new rows fall in are rebuilt:
+
+```yaml
+  - sql: sql/bike_station_5m.sql
+    key: [station_id, bucket_ms]
+    incremental:
+      source: lab.seoul.bike_status_raw
+      time: observed_at_ms        # epoch milliseconds
+      window: 5m                  # s, m, h or d
+      bucket: bucket_ms           # the result column with the window's start
+```
+
+The SQL file stays the full model. Each run reads the rows appended since the last published
+source snapshot, finds their windows, recomputes those windows from all of their source rows
+and merges them in one commit. A row that arrives four days late is new too, so its old window
+is rebuilt. A key that its window no longer has is deleted. If nothing is new, the model is
+`UNCHANGED` and the table is not touched.
+
+The checks compare the rebuilt windows, and the 12 windows before them, with the same part of
+the table. `rows_drop_pct` counts the rebuilt windows only. Conditions such as
+`rows_after<1000`, and a contract's `unique`, see that part too, not the whole table.
+
+**The whole table is rebuilt instead** when that is the only safe answer, and the run says why:
+the first build, a changed SQL file or `incremental` block, a source that was updated or had rows deleted, a
+source snapshot that has expired, a table that something else wrote, or `--full`. Compaction of
+either table does not cause one.
+
+**Partition the table by the window's column**, for example
+`PARTITIONED BY (truncate(86400000, bucket_ms))` for one partition a day. MERGE rewrites every
+file it touches; without partitions that can be the whole table, and slower than a full rebuild.
+
+**Queries that could mix windows are refused** before anything runs: a join, a second table, a
+window function without the window's column in `PARTITION BY`, `LIMIT`, `now()`. A user-defined
+function that changes its answer is not noticed. `libra publish models.yaml --verify` builds the
+whole model from the same source snapshot, compares it with the table row by row and exits 1 if
+they differ. It costs a full build, so run it once a day, not every time.
+
+Measured with Spark 4.0.1 and Iceberg 1.10.1 on one machine with local storage: 19 million source
+rows, four new windows and two late ones of 2,740 keys each. With checks, a full rebuild took
+177 s and an incremental one 10 s, with the same result.
+
+How much it saves depends on the size of the source, because every run also pays a fixed cost
+for its checks and the MERGE. On Cloudflare R2 Data Catalog with about 970,000 source rows a full
+rebuild took 45 to 48 s and an incremental one 27 to 29 s. On a few thousand rows it saves nothing.
 
 ## HTML report
 

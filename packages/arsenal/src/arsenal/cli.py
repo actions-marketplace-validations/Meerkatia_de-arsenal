@@ -348,6 +348,11 @@ def status(
         min=0.001,
         help="Freshness limit for pipelines and transforms, as in `pugio status`; stale exits 1",
     ),
+    offline: bool = typer.Option(
+        False,
+        "--offline",
+        help="Do not ask Kafka brokers how far behind the streams are; judge by the last commit",
+    ),
 ) -> None:
     """Pipelines, streams, transforms and distributed runs in arsenal.yaml (JSON)."""
     proj_dir = project if project.is_absolute() else project.absolute()
@@ -367,7 +372,7 @@ def status(
                 transforms.apply_freshness(entry, entry["last_completed_at"], max_age_seconds)
                 for entry in (stages.pipeline_status(path) for path in proj.pipelines)
             ]
-            streams = [stages.stream_status(ref) for ref in proj.streams]
+            streams = [stages.stream_status(ref, offline=offline) for ref in proj.streams]
             journal = transforms.read_journal(proj_dir)
             transform_entries = [
                 transforms.transform_status(proj_dir, ref, journal, max_age_seconds)

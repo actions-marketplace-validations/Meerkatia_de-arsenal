@@ -66,15 +66,20 @@ How it differs from a consumer group:
   `<state_dir>/dlq/<name>/<batch id>-messages.parquet`, the rest of the batch loads and the
   checkpoint moves on. Messages that break the `contract` on their own (a wrong type, or a
   missing or null value in a non-nullable column) or have an unusable event time are set
-  aside the same way. `hasta status` alerts until you have looked at the file and deleted it;
+  aside the same way. Only the user who runs the stream can read the file. With
+  `dlq_retention_days: 30` a running stream deletes the set-aside rows after 30 days and keeps
+  the reason file; without it they stay until you delete them. `hasta status` alerts until you have looked at the file and deleted it;
   nothing re-reads a set-aside message by itself, so send a corrected one to the topic.
 - **`hasta status` asks the broker how far behind the stream is.** `backlog` has
   `records_behind`, `oldest_waiting_seconds` and each partition's position and end. The
   stream is `lagging` when the oldest waiting message is older than `--max-lag-seconds`,
   even if batches keep committing, and a quiet topic with nothing waiting is healthy.
   Consumer-group tools cannot show this, because the offsets are in Hasta's checkpoint.
-  `--offline` skips the broker and judges by the last commit, which is also what
-  `arsenal status` does.
+  `--offline` skips the broker and judges by the last commit. `arsenal status` asks the
+  broker too and has the same option.
+- **`hasta status --fail-on-alert` is for timers and cron.** It exits 1 when `health.alert` is
+  true and 2 when the broker does not answer, with the reason on stderr. Without the option
+  the exit code stays 0, as before: `hasta status stream.yaml --fail-on-alert || notify`.
 - Broker addresses and connection `properties` are not part of the batch
   identity, so moving a cluster does not re-write uncommitted batches. Secrets go
   in `sasl_username_env` / `sasl_password_env`; `properties` refuses keys that

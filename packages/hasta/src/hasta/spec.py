@@ -277,6 +277,15 @@ class StreamSpec(_Frozen):
     validation: ValidateSpec | None = Field(default=None, alias="validate")
     contract: ContractSpec | None = None
     schema_drift: Literal["allow", "warn", "block"] = "allow"
+    dlq_retention_days: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Delete quarantined rows and messages after this many days, while the stream runs. "
+            "The reason file stays, so `hasta status` still alerts. Unset keeps them until "
+            "you delete them."
+        ),
+    )
 
     @field_validator("state_dir", mode="before")
     @classmethod
@@ -308,6 +317,8 @@ class StreamSpec(_Frozen):
         """
 
         payload = self.model_dump(mode="json", by_alias=True)
+        # How long quarantined rows are kept does not change what is written.
+        payload.pop("dlq_retention_days")
         source = cast(dict[str, Any], payload["source"])
         headers: object = source.get("headers")
         if isinstance(headers, dict):

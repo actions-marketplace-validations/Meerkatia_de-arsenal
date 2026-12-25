@@ -11,6 +11,7 @@ import duckdb
 
 from arsenal_core.errors import FatalError
 from libra.engines import Column, DuckDBEngine, Engine, wrap_error
+from libra.incremental import Snapshot, ident
 
 
 class Writer(Engine, Protocol):
@@ -81,6 +82,7 @@ class SparkWriter:
                 # The remote may carry a token; the client's message is not repeated.
                 raise FatalError(f"cannot connect to Spark: {type(e).__name__}") from e
         self._spark = session
+        self._held: list[str] = []
 
     def rows(self, sql: str) -> list[tuple[Any, ...]]:
         try:
@@ -112,6 +114,38 @@ class SparkWriter:
         except Exception:
             return None  # not an Iceberg table
         return str(found[0][0]) if found else None
+
+    def snapshots(self, table: str) -> list[Snapshot]:
+        found = self.rows(f"SELECT snapshot_id, parent_id, operation FROM {table}.snapshots")
+        return [Snapshot(str(i), None if p is None else str(p), str(op)) for i, p, op in found]
+
+    def appended_windows(
+        self, table: str, start: str, end: str, time: str, width: int
+    ) -> list[int | None]:
+        window = f"CAST(floor({ident(time)} / {width}) AS BIGINT) * {width}"
+        try:
+            # Only the DataFrame reader takes a range of snapshots.
+            appended = (
+                self._spark.read.format("iceberg")
+                .option("start-snapshot-id", start)
+                .option("end-snapshot-id", end)
+                .load(table)
+            )
+            found = appended.selectExpr(f"{window} AS w").distinct().collect()
+        except Exception as e:
+            raise wrap_error(e) from e
+        return [None if row[0] is None else int(row[0]) for row in found]
+
+    def hold(self, name: str, sql: str) -> None:
+        self._held.append(name)
+        self.execute(f"CACHE TABLE {name} OPTIONS ('storageLevel' 'MEMORY_AND_DISK') AS {sql}")
+
+    def release(self) -> None:
+        while self._held:
+            name = self._held.pop()
+            # The view belongs to this session, but its cached rows are the whole server's.
+            self.execute(f"UNCACHE TABLE IF EXISTS {name}")
+            self.execute(f"DROP VIEW IF EXISTS {name}")
 
     def drop(self, table: str) -> None:
         try:

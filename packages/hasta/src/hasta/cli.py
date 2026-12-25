@@ -24,6 +24,7 @@ from hasta.status import read_backlog, state_path, stream_resource, stream_statu
 
 # Exit codes shared by every DE Arsenal CLI: 0 ok, 1 the check found a problem, 2 the
 # command could not run (bad spec, missing file, unreachable source).
+EXIT_ALERT = 1
 EXIT_TOOL_ERROR = 2
 
 app = typer.Typer(help="Hasta — leased REST microbatch streaming.")
@@ -107,7 +108,9 @@ def run_cmd(
     typer.echo(json.dumps(report.__dict__, sort_keys=True))
 
 
-def _show(spec_path: Path, max_lag_seconds: float | None, offline: bool) -> None:
+def _show(
+    spec_path: Path, max_lag_seconds: float | None, offline: bool, fail_on_alert: bool
+) -> None:
     try:
         spec = load_stream(spec_path)
         store = StateStore(state_path(spec))
@@ -120,6 +123,15 @@ def _show(spec_path: Path, max_lag_seconds: float | None, offline: bool) -> None
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(EXIT_TOOL_ERROR) from error
     typer.echo(json.dumps(payload, sort_keys=True))
+    if not fail_on_alert:
+        return
+    if payload["health"]["alert"]:
+        typer.echo(f"alert: {'; '.join(payload['health']['reasons'])}", err=True)
+        raise typer.Exit(EXIT_ALERT)
+    if backlog is not None and "error" in backlog:
+        # Not known to be behind, and not known to be fine either.
+        typer.echo(f"error: the backlog is unknown: {backlog['error']}", err=True)
+        raise typer.Exit(EXIT_TOOL_ERROR)
 
 
 _MAX_LAG = typer.Option(
@@ -136,24 +148,38 @@ _OFFLINE = typer.Option(
     "--offline",
     help="Do not ask the Kafka broker how far behind the stream is; judge by the last commit.",
 )
+_FAIL_ON_ALERT = typer.Option(
+    False,
+    "--fail-on-alert",
+    help=(
+        "Exit 1 when `health.alert` is true, and 2 when the broker does not answer, so that a "
+        "timer or cron job can notify."
+    ),
+)
 
 
 @app.command(name="status")
 def status_cmd(
-    spec_path: Path, max_lag_seconds: float | None = _MAX_LAG, offline: bool = _OFFLINE
+    spec_path: Path,
+    max_lag_seconds: float | None = _MAX_LAG,
+    offline: bool = _OFFLINE,
+    fail_on_alert: bool = _FAIL_ON_ALERT,
 ) -> None:
     """Show health, backlog, checkpoint, lease and ledger (= checkpoint show). Loads nothing."""
 
-    _show(spec_path, max_lag_seconds, offline)
+    _show(spec_path, max_lag_seconds, offline, fail_on_alert)
 
 
 @checkpoint_app.command(name="show")
 def checkpoint_show(
-    spec_path: Path, max_lag_seconds: float | None = _MAX_LAG, offline: bool = _OFFLINE
+    spec_path: Path,
+    max_lag_seconds: float | None = _MAX_LAG,
+    offline: bool = _OFFLINE,
+    fail_on_alert: bool = _FAIL_ON_ALERT,
 ) -> None:
     """Show health, backlog, checkpoint, lease holder/expiry and ledger totals as JSON."""
 
-    _show(spec_path, max_lag_seconds, offline)
+    _show(spec_path, max_lag_seconds, offline, fail_on_alert)
 
 
 @checkpoint_app.command(name="reset")

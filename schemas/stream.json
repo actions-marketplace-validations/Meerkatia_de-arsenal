@@ -788,6 +788,20 @@
       ],
       "title": "Schema Drift",
       "type": "string"
+    },
+    "dlq_retention_days": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Delete quarantined rows and messages after this many days, while the stream runs. The reason file stays, so `hasta status` still alerts. Unset keeps them until you delete them.",
+      "title": "Dlq Retention Days"
     }
   },
   "required": [

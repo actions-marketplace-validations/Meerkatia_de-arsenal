@@ -190,14 +190,31 @@ def publish(
     check_only: Annotated[
         bool, typer.Option("--check-only", help="Build and check, but publish nothing.")
     ] = False,
+    full: Annotated[
+        bool,
+        typer.Option("--full", help="Rebuild incremental models from their whole source."),
+    ] = False,
+    verify: Annotated[
+        bool,
+        typer.Option(
+            "--verify",
+            help="Publish nothing; compare incremental models with a full build.",
+        ),
+    ] = False,
     output: Annotated[
         PublishFormat, typer.Option("--format", help="Report format.")
     ] = PublishFormat.text,
 ) -> None:
     """Build each model beside its table, check it, and replace the table only if it passes.
 
-    Exit 0 when every model was published, 1 when one was blocked, 2 when one failed to run.
+    Exit 0 when every model was published, 1 when one was blocked or --verify found a
+    difference, 2 when one failed to run.
     """
+    if verify and (full or check_only or accept):
+        typer.echo(
+            "libra: --verify cannot be combined with --full, --check-only or --accept", err=True
+        )
+        raise typer.Exit(EXIT_TOOL_ERROR)
     try:
         outcomes = publish_models(
             load_spec(spec),
@@ -205,6 +222,8 @@ def publish(
             only=model or [],
             accept=accept or [],
             check_only=check_only,
+            full=full,
+            verify=verify,
         )
     except ArsenalError as e:
         typer.echo(f"libra: {e}", err=True)
@@ -216,7 +235,7 @@ def publish(
     statuses = {o.status for o in outcomes}
     if "failed" in statuses:
         raise typer.Exit(EXIT_TOOL_ERROR)
-    if "blocked" in statuses:
+    if statuses & {"blocked", "differs"}:
         raise typer.Exit(EXIT_FAILURES)
 
 

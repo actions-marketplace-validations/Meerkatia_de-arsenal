@@ -15,6 +15,9 @@ read from a blocked or failed one are skipped.
 An audit table rather than an Iceberg branch: a branch shares its table's schema, so a model
 that adds or drops a column would change ``x`` before any check, and a branch write silently
 goes to ``x`` when the table lacks the ``write.wap.enabled`` property.
+
+A model with an ``incremental`` block rebuilds only the time windows that new source rows fall
+in, checks those, and merges them into ``x`` (see :mod:`libra.incremental`).
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from typing import Annotated, Any, Literal
 
 import sqlglot
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
@@ -41,6 +44,20 @@ from arsenal_core.yaml_io import substitute_env, yaml_error_summary
 from libra.compare import Builder, Query, Report, plain, run
 from libra.contract import Contract, score
 from libra.contract import load as load_contract
+from libra.incremental import (
+    IncrementalSpec,
+    Plan,
+    Published,
+    Slice,
+    SnapshotWriter,
+    Source,
+    check_source,
+    fingerprint,
+    make_plan,
+    merge_statement,
+    open_source,
+    slice_views,
+)
 from libra.report import Condition, failed, parse_conditions, to_text
 from libra.sources import JINJA_MARKERS, read_file
 from libra.writers import DuckDBWriter, SparkWriter, Writer
@@ -62,7 +79,11 @@ _EMPTIED_CHANCE = 0.001
 # Runs of one spec queue up, e.g. one timer per feed. After this long the later one gives up.
 LOCK_WAIT_SECONDS = 600.0
 
-Status = Literal["published", "passed", "blocked", "failed", "skipped"]
+Status = Literal[
+    "published", "unchanged", "passed", "verified", "blocked", "differs", "failed", "skipped"
+]
+# After any other status, models that read this one are skipped.
+_USABLE = ("published", "unchanged", "passed", "verified")
 
 
 class _Frozen(BaseModel):
@@ -86,6 +107,15 @@ class ModelSpec(_Frozen):
     block_on: list[str] = Field(default_factory=list)
     accept: list[str] = Field(default_factory=list)
     contract: str | None = None
+    incremental: IncrementalSpec | None = None
+
+    @model_validator(mode="after")
+    def _windows_are_merged_by_key(self) -> ModelSpec:
+        if self.incremental is not None and self.incremental.bucket not in self.key:
+            raise ValueError(
+                f"an incremental model needs a key that includes {self.incremental.bucket}"
+            )
+        return self
 
 
 class PublishSpec(_Frozen):
@@ -93,6 +123,12 @@ class PublishSpec(_Frozen):
     engine: Annotated[SparkSpec | DuckDBSpec, Field(discriminator="type")]
     models: list[ModelSpec] = Field(min_length=1)
     state_dir: str = ".arsenal"
+
+    @model_validator(mode="after")
+    def _incremental_needs_snapshots(self) -> PublishSpec:
+        if self.engine.type != "spark" and any(m.incremental for m in self.models):
+            raise ValueError("incremental models need Iceberg tables, so engine.type: spark")
+        return self
 
 
 @dataclass(frozen=True)
@@ -108,16 +144,26 @@ class Model:
     body: str
     reads: frozenset[str]
     contract: Contract | None
+    source: Source | None = None
 
     @property
     def name(self) -> str:
         return _plain_name(self.table)
 
-    def build_audit(self) -> str:
-        return f"{self.before_name}{self.audit}{self.options}{self.body}"
+    def build_audit(self, plan: Plan | None = None) -> str:
+        body = self.body
+        if self.source is not None and plan is not None and plan.snapshot is not None:
+            body = self.source.read(plan.snapshot, plan.ranges)
+        return f"{self.before_name}{self.audit}{self.options}{body}"
 
     def publish(self) -> str:
         return f"{self.before_name}{self.table}{self.options}SELECT * FROM {self.audit}"
+
+    def fingerprint(self) -> str | None:
+        if self.source is None:
+            return None
+        statement = f"{self.before_name}{self.table}{self.options}{self.body}"
+        return fingerprint(statement, self.source.spec, self.spec.key)
 
     def conditions(self) -> list[Condition]:
         """Defaults, with the model's `block_on` in place of the ones on the same metric."""
@@ -143,6 +189,14 @@ class Outcome:
     before_snapshot: str | None = None
     after_snapshot: str | None = None
     seconds: float = 0.0
+    # Of an incremental model: what was rebuilt, and what the next run starts from.
+    mode: Literal["full", "incremental"] | None = None
+    why_full: str | None = None
+    stretches: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    source_snapshot: str | None = None
+    fingerprint: str | None = None
+    # Rows of the windows just before, on both sides of the report for comparison.
+    context_rows: int = 0
     report: Report | None = None
 
     def row(self) -> dict[str, Any]:
@@ -206,6 +260,9 @@ def parse_model(spec: ModelSpec, folder: Path, dialect: str) -> Model:
     target = create.this.copy()
     target.set("this", exp.to_identifier(target.name + AUDIT_SUFFIX, quoted=True))
     query: Any = create.args["expression"]
+    source = None
+    if spec.incremental is not None:
+        source = open_source(spec.incremental, query, text, tokens[body:], str(path))
     return Model(
         spec=spec,
         label=spec.sql,
@@ -216,6 +273,7 @@ def parse_model(spec: ModelSpec, folder: Path, dialect: str) -> Model:
         body=text[tokens[body].start : tokens[-1].end + 1],
         reads=frozenset(_table_name(t) for t in query.find_all(exp.Table)),
         contract=load_contract(folder / spec.contract) if spec.contract else None,
+        source=source,
     )
 
 
@@ -244,7 +302,9 @@ def _positions(tokens: Sequence[Any], shape: str) -> tuple[int, int, int]:
     raise FatalError(shape)
 
 
-def _emptied(writer: Writer, model: Model, report: Report, first_build: bool) -> list[str]:
+def _emptied(
+    writer: Writer, before_after: tuple[Query, Query], report: Report, first_build: bool
+) -> list[str]:
     """Columns that held values and are now NULL: in every row, or in every new row.
 
     A table rebuilt from its whole history keeps its old values when the source renames a
@@ -268,7 +328,7 @@ def _emptied(writer: Writer, model: Model, report: Report, first_build: bool) ->
     candidates = [c for c in after.columns if had_values[c] and c not in emptied + report.key]
     if not candidates:
         return emptied
-    builder = Builder(writer.dialect, Query(_all(model.table)), Query(_all(model.audit)))
+    builder = Builder(writer.dialect, *before_after)
     counts = [plain(v) for v in writer.rows(builder.new_rows(report.key, candidates))[0]]
     new_rows = int(counts[0] or 0)
     for name, filled in zip(candidates, counts[1:], strict=True):
@@ -282,21 +342,26 @@ def _all(table: str) -> str:
     return f"SELECT * FROM {table}"
 
 
-def _check(writer: Writer, model: Model, outcome: Outcome) -> list[str]:
+def _check(writer: Writer, model: Model, outcome: Outcome, part: Slice | None) -> list[str]:
     """Compare the audit table with the current one. Returns why it must not be published."""
 
-    # A first build has nothing to compare with: it is held against itself, so only the
-    # conditions on the new result can fail.
-    before = Query(_all(model.audit if outcome.first_build else model.table))
-    after = Query(_all(model.audit))
+    if part is not None:
+        before, after = Query(part.before), Query(part.after)
+        outcome.context_rows = part.context
+    else:
+        # A first build has nothing to compare with: it is held against itself, so only the
+        # conditions on the new result can fail.
+        before = Query(_all(model.audit if outcome.first_build else model.table))
+        after = Query(_all(model.audit))
     labels = ("(first build)" if outcome.first_build else model.table, model.label)
     report = run(writer, before, after, model.spec.key, labels)
     if model.contract is not None:
         builder = Builder(writer.dialect, before, after)
         old, new = report.columns(report.before), report.columns(report.after)
         report.contract = score(writer, builder, model.contract, old, new)
-    emptied = _emptied(writer, model, report, outcome.first_build)
-    was, now = report.before.rows, report.after.rows
+    emptied = _emptied(writer, (before, after), report, outcome.first_build)
+    was = report.before.rows - outcome.context_rows
+    now = report.after.rows - outcome.context_rows
     extra = {
         "columns_emptied": float(len(emptied)),
         "rows_drop_pct": round(100.0 * (was - now) / was, 1) if was > now else 0.0,
@@ -315,16 +380,92 @@ def _accepted(reason: str, accept: Sequence[str]) -> bool:
     return any(c.metric in accept for c in parse_conditions([reason.split(":")[0]]))
 
 
-def publish_model(writer: Writer, model: Model, accept: Sequence[str], check_only: bool) -> Outcome:
-    outcome = Outcome(model.label, model.name, "failed")
+def _plan(
+    writer: Writer,
+    model: Model,
+    source: Source,
+    outcome: Outcome,
+    last: Published | None,
+    full: bool,
+) -> Plan:
+    plan = make_plan(
+        writer,
+        source,
+        model.table,
+        exists=not outcome.first_build,
+        source_now=writer.snapshot(source.table),
+        table_now=outcome.before_snapshot,
+        print_now=outcome.fingerprint or "",
+        last=last,
+        full=full,
+    )
+    if plan.ranges is None:
+        found = writer.columns(f"SELECT * FROM {source.table}")
+        check_source([(c.name, c.type) for c in found], source)
+    return plan
+
+
+def _describe(outcome: Outcome, plan: Plan) -> None:
+    outcome.mode = "full" if plan.ranges is None else "incremental"
+    outcome.why_full = plan.why_full
+    outcome.stretches = [(r.start, r.end) for r in plan.ranges or ()]
+    outcome.source_snapshot = plan.snapshot
+
+
+def _build(writer: Writer, model: Model, outcome: Outcome, plan: Plan | None) -> Slice | None:
+    """Fill the audit table, and say what to compare when it holds only some windows."""
+
+    writer.drop(model.audit)  # left by a blocked or killed run
+    writer.execute(model.build_audit(plan))
+    if plan is None or plan.ranges is None or model.source is None:
+        return None
+    if writer.columns(_all(model.audit)) == writer.columns(_all(model.table)):
+        return slice_views(writer, model.table, model.audit, model.source.spec, plan.ranges)
+    # The source's own columns changed under the same SQL. Only a full build can change the
+    # table's columns, and only the full checks can say whether that may happen.
+    _describe(outcome, Plan(plan.snapshot, None, "the result's columns changed"))
+    writer.execute(model.build_audit(Plan(plan.snapshot, None)))
+    return None
+
+
+def _release(writer: Writer) -> None:
+    if isinstance(writer, SnapshotWriter):
+        with suppress(ArsenalError):
+            writer.release()
+
+
+def _merge(writer: Writer, model: Model, source: Source, plan: Plan) -> str:
+    columns = [c.name for c in writer.columns(_all(model.table))]
+    return merge_statement(
+        model.table, model.audit, columns, model.spec.key, source.spec.bucket, plan.ranges or ()
+    )
+
+
+def publish_model(
+    writer: Writer,
+    model: Model,
+    accept: Sequence[str],
+    check_only: bool,
+    last: Published | None = None,
+    full: bool = False,
+) -> Outcome:
+    outcome = Outcome(model.label, model.name, "failed", fingerprint=model.fingerprint())
     started = time.monotonic()
+    plan: Plan | None = None
     try:
         outcome.first_build = not writer.exists(model.table)
         if not outcome.first_build:
             outcome.before_snapshot = writer.snapshot(model.table)
-        writer.drop(model.audit)  # left by a blocked or killed run
-        writer.execute(model.build_audit())
-        reasons = _check(writer, model, outcome)
+        if model.source is not None:
+            plan = _plan(writer, model, model.source, outcome, last, full)
+            _describe(outcome, plan)
+            if plan.ranges == ():
+                outcome.after_snapshot = outcome.before_snapshot
+                outcome.status = "unchanged"
+                return outcome
+        part = _build(writer, model, outcome, plan)
+        reasons = _check(writer, model, outcome, part)
+        _release(writer)  # before the MERGE, or Spark would refresh what is held after it
         outcome.reasons = [r for r in reasons if not _accepted(r, [*accept, *model.spec.accept])]
         if outcome.reasons:
             outcome.status = "blocked"
@@ -333,16 +474,55 @@ def publish_model(writer: Writer, model: Model, accept: Sequence[str], check_onl
         if not check_only:
             if not outcome.first_build and writer.snapshot(model.table) != outcome.before_snapshot:
                 raise FatalError(f"{model.name} was written by someone else during the check")
-            writer.execute(model.publish())
+            if part is not None and model.source is not None and plan is not None:
+                writer.execute(_merge(writer, model, model.source, plan))
+            else:
+                writer.execute(model.publish())
             outcome.after_snapshot = writer.snapshot(model.table)
         outcome.status = "passed" if check_only else "published"
     except ArsenalError as e:
         outcome.reasons = [str(e)]
     finally:
+        _release(writer)
         outcome.seconds = round(time.monotonic() - started, 1)
-        if outcome.status != "blocked":
+        if outcome.status not in ("blocked", "unchanged"):
             with suppress(ArsenalError):  # the next run drops it first
                 writer.drop(model.audit)
+    return outcome
+
+
+def verify_model(writer: Writer, model: Model, last: Published | None) -> Outcome:
+    """Build the whole model from the source it was last built from, and count what differs."""
+
+    outcome = Outcome(model.label, model.name, "failed", fingerprint=model.fingerprint())
+    started = time.monotonic()
+    try:
+        if last is None:
+            raise FatalError(f"{model.name} has no incremental publication on record to verify")
+        if last.fingerprint != outcome.fingerprint:
+            raise FatalError(f"{model.name} changed since it was published; publish it first")
+        outcome.source_snapshot = last.source_snapshot
+        outcome.before_snapshot = writer.snapshot(model.table)
+        writer.drop(model.audit)
+        writer.execute(model.build_audit(Plan(last.source_snapshot, None)))
+        columns = ", ".join(f"`{c.name}`" for c in writer.columns(_all(model.audit)))
+        one = f"SELECT {columns} FROM {model.audit}"
+        other = f"SELECT {columns} FROM {model.table}"
+        [(missing,)] = writer.rows(f"SELECT count(*) FROM ({one} EXCEPT ALL {other}) d")
+        [(extra,)] = writer.rows(f"SELECT count(*) FROM ({other} EXCEPT ALL {one}) d")
+        outcome.metrics = {"rows_missing": float(missing), "rows_extra": float(extra)}
+        outcome.status = "differs" if missing or extra else "verified"
+        if missing or extra:
+            outcome.reasons = [
+                f"{missing:,} row(s) of a full build are not in the table, and {extra:,} row(s) "
+                "of the table are not in a full build; --full rebuilds it"
+            ]
+    except ArsenalError as e:
+        outcome.reasons = [str(e)]
+    finally:
+        outcome.seconds = round(time.monotonic() - started, 1)
+        with suppress(ArsenalError):
+            writer.drop(model.audit)
     return outcome
 
 
@@ -353,12 +533,22 @@ def publish(
     only: Sequence[str] = (),
     accept: Sequence[str] = (),
     check_only: bool = False,
+    full: bool = False,
+    verify: bool = False,
     writer: Writer | None = None,
 ) -> list[Outcome]:
-    """Run the models in the order they are listed. Every file is parsed before any runs."""
+    """Run the models in the order they are listed. Every file is parsed before any runs.
+
+    ``full`` rebuilds incremental models from the whole source. ``verify`` publishes nothing
+    and compares incremental models with a full build.
+    """
 
     dialect = "duckdb" if spec.engine.type == "duckdb" else SparkWriter.dialect
     models = _select([parse_model(m, folder, dialect) for m in spec.models], only)
+    if verify:
+        models = [m for m in models if m.source is not None]
+        if not models:
+            raise FatalError("nothing to verify: no model here has an incremental block")
     known = {c.metric for m in models for c in m.conditions()}
     unknown = [a for a in (*accept, *(a for m in models for a in m.spec.accept)) if a not in known]
     if unknown:
@@ -373,12 +563,15 @@ def publish(
         try:
             for model in models:
                 upstream = sorted(model.reads & stuck)
-                if upstream:
+                last = _last_published(ledger, model.name) if model.source else None
+                if verify:
+                    outcome = verify_model(engine, model, last)
+                elif upstream:
                     reason = f"reads {', '.join(upstream)}, which was not published"
                     outcome = Outcome(model.label, model.name, "skipped", [reason])
                 else:
-                    outcome = publish_model(engine, model, accept, check_only)
-                if outcome.status not in ("published", "passed"):
+                    outcome = publish_model(engine, model, accept, check_only, last, full)
+                if outcome.status not in _USABLE:
                     stuck.add(model.name)
                 outcomes.append(outcome)
                 _record(ledger, outcome)
@@ -433,6 +626,19 @@ def _ledger(spec: PublishSpec) -> Generator[sqlite3.Connection, None, None]:
         db.close()
 
 
+def _last_published(db: sqlite3.Connection, table: str) -> Published | None:
+    """What the table's content was built from, if its last publication recorded it."""
+
+    row = db.execute(
+        "SELECT detail FROM publications WHERE table_name = ? "
+        "AND status IN ('published', 'unchanged') ORDER BY rowid DESC LIMIT 1",
+        (table,),
+    ).fetchone()
+    detail: dict[str, Any] = json.loads(row[0]) if row else {}
+    found = [detail.get(k) for k in ("fingerprint", "source_snapshot", "after_snapshot")]
+    return Published(*map(str, found)) if all(found) else None
+
+
 def _record(db: sqlite3.Connection, outcome: Outcome) -> None:
     db.execute(
         "INSERT INTO publications VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -453,9 +659,12 @@ def render(outcomes: Sequence[Outcome]) -> str:
     for o in outcomes:
         head = f"{o.status.upper():<10} {o.table}"
         if o.report is not None:
-            was = "new" if o.first_build else f"{o.report.before.rows:,}"
-            head += f"  rows {was} -> {o.report.after.rows:,}"
+            was = "new" if o.first_build else f"{o.report.before.rows - o.context_rows:,}"
+            head += f"  rows {was} -> {o.report.after.rows - o.context_rows:,}"
+            head += " in the rebuilt windows" if o.mode == "incremental" else ""
         out.append(f"{head}  ({o.seconds:.1f}s)" if o.seconds else head)
+        if o.mode == "full" and not o.first_build:
+            out.append(f"  rebuilt in full: {o.why_full}")
         out += [f"  {reason}" for reason in o.reasons]
         if o.status == "blocked" and o.report is not None:
             out.append(f"  {o.table} was not changed; the new result is in {o.audit_table}")

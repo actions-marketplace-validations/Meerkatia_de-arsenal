@@ -24,7 +24,7 @@
 - **카탈로그**: `LAB_CATALOG=local`(기본)은 MinIO 위에 Apache REST 카탈로그 fixture를 띄우고, `LAB_CATALOG=r2`는 Cloudflare R2 Data Catalog(대시보드 이름은 "Basin Catalog")를 씁니다. Hasta, Spark, fons가 모두 카탈로그를 `lab`이라 불러서 SQL 파일 하나가 Spark와 DuckDB에서 그대로 돕니다.
 - **Spark**([sql/](../examples/streaming-lab/sql/)): Iceberg 런타임을 넣은 Spark 4.
 - **fons**: 소스 `lab`은 Iceberg 카탈로그, 소스 `spark`는 Spark Connect입니다.
-- **검증**([check.py](../examples/streaming-lab/check.py)): 토픽의 모든 메시지가 원천 테이블에 정확히 한 번 들어갔는지, Spark가 만든 따릉이 테이블과 fons로 DuckDB에서 같은 SELECT를 돌린 결과가 같은지, 상권과 주차 모델을 DuckDB로 다시 읽었을 때 원천 행이 한 번씩만 세어졌는지 봅니다.
+- **검증**([check.py](../examples/streaming-lab/check.py)): 토픽의 모든 메시지가 원천 테이블에 정확히 한 번 들어갔는지, Spark가 만든 따릉이 테이블과 fons로 DuckDB에서 같은 SELECT를 돌린 결과가 같은지, 상권과 주차 모델을 DuckDB로 다시 읽었을 때 원천 행이 한 번씩만 세어졌는지, 증분으로 만든 테이블이 전체 계산과 같은지 봅니다.
 - **Databricks**([databricks/](../examples/streaming-lab/databricks/)): Free Edition 컴퓨트는 인터넷에 나갈 수 없어서 서버가 밀어 넣습니다. `export.py`가 fons로 하루치 원천 테이블을 Parquet으로 뽑아 Unity Catalog 볼륨에 올리고(Files API), `run.py`가 COPY INTO로 Delta 테이블에 적재한 뒤 같은 모델 파일을 SQL 웨어하우스에서 돌립니다.
 - **Libra**: `./lab.sh libra`가 부족 기준을 바꾸고 그 변경이 결과를 어떻게 바꾸는지 Spark, fons, 그리고 변수가 설정돼 있으면 Databricks에서 보여 줍니다.
 
@@ -62,6 +62,21 @@ cd examples/streaming-lab
 - **조인 때문에 행이 두 배가 된 경우.** `bike_station_5m`은 중복 키 600개로 막혔고, 이 테이블을 읽는 `bike_shortage`는 건너뛰었습니다.
 
 막힌 결과는 다음 실행 전까지 `<테이블>__libra_audit`에 남아 있습니다. 의도한 변경이면 막은 지표를 적어 `./lab.sh transform commerce --accept columns_removed`처럼 다시 돌립니다. `./lab.sh databricks models`는 아직 이 검사 없이 Delta 테이블을 바꿉니다.
+
+## 새로 바뀐 구간만 다시 만듭니다
+
+원천 테이블을 5분이나 10분으로 묶는 모델 4개(`bike_station_5m`, `parking_free_5m`, `commerce_area_10m`, `commerce_type_10m`)는 [models.yaml](../examples/streaming-lab/models.yaml)에 `incremental`로 표시했습니다. `./lab.sh transform`은 지난 실행 뒤에 들어온 행이 걸친 구간만 다시 만들고, 늦게 도착한 행의 옛 구간도 함께 고칩니다. 나머지 3개는 최신 상태만 담아서 전체를 다시 만듭니다. 동작 방식과 전체를 다시 만드는 경우는 [Libra 문서](../packages/libra/README.md#rebuild-only-what-changed)에 있습니다.
+
+- `./lab.sh transform --full`은 전체를 다시 만듭니다. 업그레이드한 뒤 첫 실행은 저절로 전체를 만들고, 네 테이블을 하루 단위 파티션으로 나눕니다.
+- `./lab.sh transform --verify`는 테이블을 바꾸지 않고 전체 계산 결과와 비교합니다. `./lab.sh check`에도 들어 있습니다. 실제 피드에서는 하루 한 번 돌리세요.
+
+모의 데이터는 몇천 행뿐이라 빨라지지 않습니다. 따릉이 1,900만 행(대여소 2,740곳의 24일치, 로컬 카탈로그)에서는 검사까지 포함해 전체가 177초, 증분이 10초였습니다. R2에서는 실제 따릉이 약 97만 행으로 전체가 45~48초, 증분이 27~29초였습니다.
+
+`./lab.sh incremental-check`는 가짜 데이터로 잘못되기 쉬운 경우를 시험합니다. 늦게 온 행, 바뀐 값, 사라진 키, 컴팩션, 원천에서 지운 행, 다른 작업이 고친 테이블을 하나씩 만들고 매번 전체 계산과 비교합니다. 자기 네임스페이스 `lab.libra_check`만 쓰고 끝나면 지웁니다.
+
+## 피드가 얼마나 밀렸는지 보기
+
+`./lab.sh lag bike`는 fons(0.8.0 이상)로 Redpanda와 원천 테이블을 함께 조회해 파티션별로 아직 적재하지 않은 메시지 수를 보여 줍니다. `hasta status streams/bike.yaml`은 가장 오래 기다린 메시지의 나이도 알려 주고, `--fail-on-alert`를 붙이면 경보일 때 종료 코드 1을 내서 타이머에 연결할 수 있습니다.
 
 ## 실제 서울 데이터
 

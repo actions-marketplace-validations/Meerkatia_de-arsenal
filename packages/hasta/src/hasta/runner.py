@@ -46,7 +46,7 @@ from hasta.sink import PugioStreamingSink
 from hasta.sources import KafkaSource, PostgresOutboxSource, RestPollingSource
 from hasta.sources.kafka import KafkaClient
 from hasta.spec import EventTimeSpec, StreamSpec
-from pugio.dlq import write_dlq
+from pugio.dlq import expire_dlq, write_dlq
 from pugio.sinks.cdc import DuckDBChangeSink, PostgresChangeSink
 from pugio.validate.gate import Violation, check
 
@@ -229,6 +229,10 @@ def build_source(spec: StreamSpec, client: KafkaClient | None = None) -> Streami
     raise NotImplementedError(f"unsupported stream source: {spec.source.type}")
 
 
+# How often a running stream looks for DLQ rows past their retention.
+_DLQ_SWEEP = timedelta(hours=1)
+
+
 class StreamRunner:
     """Process REST microbatches under an SQLite lease and fence."""
 
@@ -258,6 +262,7 @@ class StreamRunner:
         self._revision = spec_revision(spec.revision_payload())
         self._contract = _build_contract(spec)
         self._validate_sink_capabilities()
+        self._dlq_expired_at: datetime | None = None
 
     @staticmethod
     def _build_sink(spec: StreamSpec) -> StreamingSink | CdcApplySink:
@@ -326,6 +331,7 @@ class StreamRunner:
                 if self._stop.is_set():
                     stopped = True
                     break
+                self._expire_dlq()
                 checkpoint = self._store.checkpoint(self.spec.name, self.spec.stream.name)
                 after = _resume_position(checkpoint)
                 if after is not None and after.value.get("_hasta_exhausted") is True:
@@ -363,6 +369,23 @@ class StreamRunner:
                 lease.fence,
                 "" if released else " — already expired or taken over",
             )
+
+    def _expire_dlq(self) -> None:
+        """Delete quarantined rows past ``dlq_retention_days``, at most once an hour."""
+
+        days = self.spec.dlq_retention_days
+        now = datetime.now(UTC)
+        if days is None or (self._dlq_expired_at and now - self._dlq_expired_at < _DLQ_SWEEP):
+            return
+        self._dlq_expired_at = now
+        try:
+            deleted = expire_dlq(self.spec.state_dir, self.spec.name, timedelta(days=days), now=now)
+        except OSError as error:
+            # Housekeeping must not stop the stream; the next sweep tries again.
+            logger.warning("could not delete expired DLQ rows: %s", error)
+            return
+        if deleted:
+            logger.info("deleted the rows of %d DLQ file(s) older than %d day(s)", deleted, days)
 
     def _poll(self, after: StreamPosition | None) -> MicroBatch:
         """Poll the source, or replay the batch a crashed run planned but never committed.

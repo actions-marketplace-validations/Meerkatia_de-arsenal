@@ -1,7 +1,8 @@
 -- Card payments per business type (대분류 / 중분류) and area, in 10-minute buckets: the
 -- table to line up with Picca's benefit categories (카페, 편의점, 영화 ...). Spark SQL.
 -- In a live response CMRCL_RSB sits under LIVE_CMRCL_STTS and its counts are JSON numbers.
-CREATE OR REPLACE TABLE lab.seoul.commerce_type_10m USING iceberg AS
+CREATE OR REPLACE TABLE lab.seoul.commerce_type_10m USING iceberg
+PARTITIONED BY (truncate(86400000, bucket_ms)) AS
 WITH types AS (
   SELECT
     area,

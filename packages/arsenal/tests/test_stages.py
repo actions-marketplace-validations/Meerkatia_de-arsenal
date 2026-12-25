@@ -251,6 +251,29 @@ def test_status_reports_stream_health_and_unsubmitted_run(tmp_path: Path) -> Non
     assert payload["alert"] is False
 
 
+def test_status_sees_a_stream_that_commits_but_falls_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stream_project(tmp_path)
+    commit_one_batch(tmp_path)
+    behind = {"records_behind": 500, "oldest_waiting_seconds": 900.0}
+
+    def known(*_: object) -> dict[str, Any]:
+        return behind
+
+    monkeypatch.setattr("hasta.status.read_backlog", known)
+
+    result = runner.invoke(app, ["status", "--project", str(project)])
+    assert result.exit_code == 1, result.output
+    stream = json.loads(result.stdout)["streams"][0]
+    assert stream["health"]["status"] == "lagging"
+    assert stream["backlog"] == behind
+
+    offline = runner.invoke(app, ["status", "--project", str(project), "--offline"])
+    assert offline.exit_code == 0, offline.output
+    assert "backlog" not in json.loads(offline.stdout)["streams"][0]
+
+
 def test_status_exits_nonzero_when_something_needs_attention(tmp_path: Path) -> None:
     project = stream_project(tmp_path)
     commit_one_batch(tmp_path)

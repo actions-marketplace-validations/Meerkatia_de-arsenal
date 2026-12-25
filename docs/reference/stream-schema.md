@@ -19,6 +19,7 @@ Top-level Hasta YAML model, deliberately separate from batch PipelineSpec.
 | `validate` | ValidateSpec \| null | No | `null` |  |
 | `contract` | ContractSpec \| null | No | `null` |  |
 | `schema_drift` | "allow" \| "warn" \| "block" | No | `"allow"` |  |
+| `dlq_retention_days` | integer \| null | No | `null` | Delete quarantined rows and messages after this many days, while the stream runs. The reason file stays, so `hasta status` still alerts. Unset keeps them until you delete them. |
 
 ## BatchSpec
 

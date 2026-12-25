@@ -11,10 +11,11 @@ three variables Libra's databricks engine reads, so `libra diff --engine databri
 reads the tables built here. DATABRICKS_CATALOG defaults to `workspace` (Free Edition).
 
 The model files are the ones Spark runs on the server; only `lab.seoul.` becomes
-`<catalog>.seoul.` and `USING iceberg` is dropped (Delta is the default). COPY INTO keeps a
-list of the files it loaded, so `load` can run after every export: a file is loaded once.
-A day exported again (the same file name, more rows) is skipped by a plain `load`; `load
---day` deletes that day's rows and loads its files again with COPY INTO's force option.
+`<catalog>.seoul.`, and `USING iceberg` and its partitions go (Delta is the default).
+COPY INTO keeps a list of the files it loaded, so `load` can run after every export: a file is
+loaded once. A day exported again (the same file name, more rows) is skipped by a plain
+`load`; `load --day` deletes that day's rows and loads its files again with COPY INTO's force
+option.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -107,7 +109,8 @@ def day_bounds(day: dt.date) -> tuple[int, int]:
 
 def model_sql(name: str, catalog: str) -> str:
     text = (HERE.parent / "sql" / f"{name}.sql").read_text()
-    return text.replace("lab.seoul.", f"{catalog}.seoul.").replace(" USING iceberg", "")
+    text = re.sub(r" USING iceberg(\nPARTITIONED BY \(.*\)(?= AS\n))?", "", text)
+    return text.replace("lab.seoul.", f"{catalog}.seoul.")
 
 
 def main() -> int:

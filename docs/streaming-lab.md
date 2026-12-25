@@ -43,7 +43,8 @@ Seoul feeds ───► Redpanda ──► Hasta ──► Iceberg catalog `lab
 - **fons**: source `lab` is the Iceberg catalog, source `spark` is Spark Connect.
 - **Check** ([check.py](../examples/streaming-lab/check.py)): every topic message is in its
   raw table exactly once; Spark's bike tables equal DuckDB running the same SELECT through
-  fons; the commerce and parking models, read back by DuckDB, count every raw row once.
+  fons; the commerce and parking models, read back by DuckDB, count every raw row once; and
+  the incremental tables equal a full build.
 - **Databricks** ([databricks/](../examples/streaming-lab/databricks/)): Free Edition compute
   cannot reach the internet, so the server pushes. `export.py` writes a day of each raw table
   to Parquet through fons and uploads it to a Unity Catalog volume (Files API); `run.py`
@@ -97,6 +98,36 @@ Checked on the running lab on 2026-12-25:
 The blocked result stays in `<table>__libra_audit` until the next run. After an intended
 change, run `./lab.sh transform commerce --accept columns_removed`, with the metric that
 blocked it. `./lab.sh databricks models` still replaces its Delta tables without this check.
+
+## Only the new buckets are rebuilt
+
+Four models group a raw table by 5 or 10 minutes (`bike_station_5m`, `parking_free_5m`,
+`commerce_area_10m`, `commerce_type_10m`). [models.yaml](../examples/streaming-lab/models.yaml)
+marks them `incremental`, so `./lab.sh transform` rebuilds only the buckets that rows loaded
+since the last run fall in, late rows included. The other three keep only the latest state and
+are rebuilt in full. How it works and when it falls back to a full rebuild:
+[Libra](../packages/libra/README.md#rebuild-only-what-changed).
+
+- `./lab.sh transform --full` rebuilds everything. The first run after an upgrade does so by
+  itself, and gives the four tables a partition a day.
+- `./lab.sh transform --verify` compares the incremental tables with a full build and changes
+  nothing. `./lab.sh check` includes it. Run it once a day on a real feed.
+
+With the lab's mock data it saves nothing, since a few thousand rows are quick to rebuild. On
+19 million bike rows (24 days of 2,740 stations, local catalog) a full rebuild with its checks
+took 177 s and an incremental one 10 s. On R2, with about 970,000 real bike rows, it was 45 to 48 s
+against 27 to 29 s.
+
+`./lab.sh incremental-check` tries the ways this can go wrong on made-up data: late rows, changed
+values, keys that disappear, compaction, rows deleted from the source, a table edited by something
+else. It compares each result with a full build. It uses only its own namespace,
+`lab.libra_check`, and drops it at the end.
+
+## How far behind a feed is
+
+`./lab.sh lag bike` asks Redpanda and the raw table through fons (0.8.0 or later) and prints the
+messages per partition that are not loaded yet. `hasta status streams/bike.yaml` also says how
+long the oldest one has waited, and `--fail-on-alert` turns that into an exit code for a timer.
 
 ## Real Seoul data
 

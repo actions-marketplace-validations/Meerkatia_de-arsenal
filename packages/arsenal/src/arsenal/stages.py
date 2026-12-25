@@ -184,7 +184,9 @@ def pipeline_status(path: Path) -> dict[str, Any]:
     }
 
 
-def stream_status(ref: StreamRef) -> dict[str, Any]:
+def stream_status(ref: StreamRef, *, offline: bool = False) -> dict[str, Any]:
+    """Like `hasta status`: asks a Kafka broker for the backlog unless ``offline``."""
+
     require_tool("hasta")
     loader: Any = importlib.import_module("hasta.loader")
     status_module: Any = importlib.import_module("hasta.status")
@@ -192,7 +194,8 @@ def stream_status(ref: StreamRef) -> dict[str, Any]:
     spec = loader.load_stream(ref.spec)
     store = state.StateStore(status_module.state_path(spec))
     try:
-        return dict(status_module.stream_status(spec, store))
+        backlog = None if offline else status_module.read_backlog(spec, store)
+        return dict(status_module.stream_status(spec, store, backlog=backlog))
     finally:
         store.close()
 

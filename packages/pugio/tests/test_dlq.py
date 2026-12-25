@@ -1,10 +1,13 @@
+import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from arsenal_core.state import UnitSpec
-from pugio.dlq import dlq_dir, read_reason, remove_dlq, write_dlq
+from pugio.dlq import dlq_dir, expire_dlq, read_reason, remove_dlq, write_dlq
 from pugio.validate.gate import Violation
 
 
@@ -48,3 +51,32 @@ def test_remove_dlq_deletes_both(tmp_path: Path) -> None:
 def test_remove_dlq_is_safe_when_missing(tmp_path: Path) -> None:
     """존재하지 않는 unit_id를 지워도 에러 없이 no-op (retry 재호출 등에 대비)."""
     remove_dlq(tmp_path, "p", "does-not-exist")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_only_the_owner_can_read_quarantined_rows(tmp_path: Path) -> None:
+    path = write_dlq(tmp_path, "p", make_unit(), pa.RecordBatch.from_pylist([{"v": 1}]), [])
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.with_suffix(".json").stat().st_mode & 0o777 == 0o600
+
+
+def test_expired_rows_are_deleted_and_the_reason_stays(tmp_path: Path) -> None:
+    path = write_dlq(tmp_path, "p", make_unit(), pa.RecordBatch.from_pylist([{"v": 1}]), [])
+    orphan = path.with_name("crashed-before-its-reason.parquet")
+    orphan.write_bytes(path.read_bytes())
+    torn = path.with_name("torn-reason.parquet")
+    torn.write_bytes(path.read_bytes())
+    torn.with_suffix(".json").write_text("{", encoding="utf-8")
+    week = timedelta(days=7)
+
+    assert expire_dlq(tmp_path, "p", week, now=datetime.now(UTC) + timedelta(days=6)) == 0
+    later = datetime.now(UTC) + timedelta(days=8)
+    assert expire_dlq(tmp_path, "p", week, now=later) == 3
+
+    assert not path.exists() and not orphan.exists() and not torn.exists()
+    reason = read_reason(path.with_suffix(".json"))
+    assert reason["payload_deleted_at"] == later.isoformat()
+    assert reason["unit_key"] == "offset=0"
+    assert expire_dlq(tmp_path, "p", week, now=later) == 0
+    assert expire_dlq(tmp_path, "never-quarantined", week) == 0

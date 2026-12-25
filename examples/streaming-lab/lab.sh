@@ -9,7 +9,10 @@
 #   ./lab.sh stream FEED [N]       # Hasta: topic -> lab.seoul.<feed>_raw, at most N batches (20)
 #   ./lab.sh transform [FEED] [args]   # Spark SQL models of one feed (default: every feed with
 #                                  #   data), checked before they replace their tables (libra publish)
-#   ./lab.sh check                 # check.py: exactly once per feed, Spark == DuckDB
+#   ./lab.sh check                 # check.py: exactly once per feed, Spark == DuckDB; and the
+#                                  #   incremental tables equal a full build
+#   ./lab.sh incremental-check     # libra incremental models on made-up data in a scratch namespace
+#   ./lab.sh lag [FEED]            # messages per partition not loaded yet, through fons (0.8.0)
 #   ./lab.sh libra                 # Libra: changing the shortage threshold, on Spark and in fons
 #   ./lab.sh sql "<query>"         # fons sql against the lab (sources lab and spark)
 #   ./lab.sh export [DATE] [--upload]  # a day (Seoul time) of raw tables to Parquet / the volume
@@ -244,6 +247,30 @@ cmd_check() {
   fons_sources
   say "check: exactly once per feed, and Spark == DuckDB"
   uv run --project "$REPO" --with confluent-kafka python "$LAB/check.py"
+  cmd_transform --verify   # the incremental tables equal a full build
+}
+
+cmd_incremental_check() {
+  uv run --project "$REPO" --with "pyspark-client==$SPARK_CLIENT_VERSION" \
+    python "$LAB/incremental_check.py" "$@"
+}
+
+# How far each partition of a raw table is behind its topic. Hasta's offsets are not in a
+# consumer group, but it writes them into the table.
+cmd_lag() {
+  local feed="${1:-bike}" raw
+  models "$feed" >/dev/null
+  raw="$(raw_table "$feed")"
+  fons_sources
+  "$FONS" rm bus >/dev/null 2>&1 || true
+  "$FONS" add bus "kafka+plaintext://${KAFKA_BOOTSTRAP:-localhost:19092}" >/dev/null
+  "$FONS" sql "with loaded as (
+      select _kafka_partition as part, max(_kafka_offset) + 1 as next_offset
+      from lab.seoul.$raw group by 1)
+    select p.\"partition\", p.end_offset, coalesce(l.next_offset, p.start_offset) as next_offset,
+      p.end_offset - coalesce(l.next_offset, p.start_offset) as behind
+    from bus.main.partitions p left join loaded l on l.part = p.\"partition\"
+    where p.topic = 'seoul.${raw%_raw}' order by 1"
 }
 
 cmd_libra() {
@@ -293,7 +320,7 @@ cmd_all() {
 }
 
 case "${1:-}" in
-  up|feed|stream|transform|check|libra|sql|all|export) catalog_env ;;
+  up|feed|stream|transform|check|lag|libra|sql|all|export) catalog_env ;;
 esac
 case "${1:-}" in
   up) cmd_up ;;
@@ -301,6 +328,8 @@ case "${1:-}" in
   stream) shift; cmd_stream "$@" ;;
   transform) shift; cmd_transform "$@" ;;
   check) cmd_check ;;
+  lag) shift; cmd_lag "$@" ;;
+  incremental-check) shift; cmd_incremental_check "$@" ;;
   libra) cmd_libra ;;
   sql) shift; fons_sources; "$FONS" sql "$@" ;;
   export) shift; cmd_export "$@" ;;
@@ -308,5 +337,5 @@ case "${1:-}" in
   all) cmd_all ;;
   down) "${COMPOSE[@]}" down ;;
   clean) "${COMPOSE[@]}" down -v; rm -rf "$LAB_STATE_DIR" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

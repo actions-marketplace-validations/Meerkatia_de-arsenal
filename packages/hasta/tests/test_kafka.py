@@ -7,10 +7,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from hasta.cli import app
 from hasta.model import BatchLimits, CommittedBatch, StreamPosition
 from hasta.runner import StreamRunner, build_source
 from hasta.sink import PugioStreamingSink
@@ -18,6 +20,7 @@ from hasta.sources.kafka import KafkaRecord, KafkaSource, PartitionEnd
 from hasta.spec import KafkaSourceSpec, StreamSpec
 from hasta.status import read_backlog, stream_status
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
 from arsenal_core.errors import FatalError, RetryableError
 from arsenal_core.execution import OutputProof
@@ -616,3 +619,88 @@ def test_an_unreachable_broker_is_reported_and_the_last_commit_judged(tmp_path: 
     status = status_of(spec, tmp_path, DeadBroker())
     assert "metadata request failed" in status["backlog"]["error"]
     assert status["health"]["status"] == "lagging"
+
+
+# -- dlq_retention_days -------------------------------------------------------
+
+
+def age_dlq(tmp_path: Path, days: int) -> None:
+    for path in (tmp_path / "state" / "dlq" / "orders").glob("*.json"):
+        reason = json.loads(path.read_text(encoding="utf-8"))
+        reason["quarantined_at"] = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        path.write_text(json.dumps(reason), encoding="utf-8")
+
+
+def test_a_running_stream_deletes_old_messages_but_keeps_the_alert(tmp_path: Path) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, b"nope")
+    kept = quarantine_spec(tmp_path)
+    run_spec(kept, fake)
+    age_dlq(tmp_path, days=8)
+    run_spec(kept, fake)
+    assert len(dlq_messages(tmp_path)) == 1  # no retention set: kept until a person deletes it
+
+    limited = kept.model_copy(update={"dlq_retention_days": 7})
+    run_spec(limited, fake)
+    assert dlq_messages(tmp_path) == []
+    assert status_of(limited, tmp_path, fake)["health"]["reasons"][0].startswith("1 bad message(s)")
+
+
+def test_a_failed_cleanup_does_not_stop_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    spec = quarantine_spec(tmp_path).model_copy(update={"dlq_retention_days": 7})
+
+    def broken(*_: object, **__: object) -> int:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("hasta.runner.expire_dlq", broken)
+    assert run_spec(spec, fake).committed == 1
+
+
+def test_retention_is_not_part_of_batch_identity(tmp_path: Path) -> None:
+    spec = quarantine_spec(tmp_path)
+    limited = spec.model_copy(update={"dlq_retention_days": 7})
+    assert limited.revision_payload() == spec.revision_payload()
+    assert "dlq_retention_days" not in spec.revision_payload()
+
+
+# -- hasta status --fail-on-alert ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("backlog", "code", "message"),
+    [
+        ({"records_behind": 0, "oldest_waiting_seconds": None}, 0, ""),
+        ({"records_behind": 9, "oldest_waiting_seconds": 900.0}, 1, "alert: 9 record(s) behind"),
+        ({"error": "broker down"}, 2, "error: the backlog is unknown: broker down"),
+    ],
+)
+def test_fail_on_alert_sets_the_exit_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backlog: dict[str, Any],
+    code: int,
+    message: str,
+) -> None:
+    fake = FakeKafka(partitions=1)
+    fake.produce(0, {"id": 1})
+    spec = quarantine_spec(tmp_path)
+    run_spec(spec, fake)
+    path = tmp_path / "orders.yaml"
+    dumped = spec.model_dump(mode="json", by_alias=True, exclude_none=True)
+    path.write_text(json.dumps(dumped), encoding="utf-8")
+
+    def known(*_: object) -> dict[str, Any]:
+        return backlog
+
+    monkeypatch.setattr("hasta.cli.read_backlog", known)
+
+    plain = CliRunner().invoke(app, ["status", str(path)])
+    assert plain.exit_code == 0, plain.output
+    checked = CliRunner().invoke(app, ["status", str(path), "--fail-on-alert"])
+    assert checked.exit_code == code, checked.output
+    assert json.loads(checked.stdout) == {**json.loads(plain.stdout), "health": ANY}
+    assert message in checked.stderr

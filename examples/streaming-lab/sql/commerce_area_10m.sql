@@ -2,7 +2,8 @@
 -- Spark SQL: fields come out of the raw API record with get_json_object, so a field the
 -- provider renames changes this file, never the raw table. Paths and level names are the
 -- ones in a live response (2026-12-24): area figures sit under LIVE_CMRCL_STTS.
-CREATE OR REPLACE TABLE lab.seoul.commerce_area_10m USING iceberg AS
+CREATE OR REPLACE TABLE lab.seoul.commerce_area_10m USING iceberg
+PARTITIONED BY (truncate(86400000, bucket_ms)) AS
 SELECT
   area,
   CAST(floor(observed_at_ms / 600000) AS BIGINT) * 600000 AS bucket_ms,
