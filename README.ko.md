@@ -103,6 +103,10 @@ Codex를 재시작한다. 두 에이전트 모두 다음과 같이 요청할 수
   batch를 다 쓴 뒤에만 자기 체크포인트에 옮긴다. 실제 Redpanda 브로커에서 프로듀서가 계속 쓰는
   동안 쓰기와 체크포인트 사이에서 8번 죽였는데, 주문 20,000건이 모두 정확히 한 번씩 들어왔다
   (`pip install "de-hasta[kafka]"`, [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **바뀐 구간만 다시 만드는 모델 (1.9.0).** 모델에 Iceberg 원천과 시간 구간을 적으면 `libra publish`가
+  새 행이 걸친 구간만 다시 만들고, 늦게 온 행의 옛 구간까지 검사한 뒤 합친다. 어떤 행이 새것인지 확실하지
+  않으면 이유를 알리고 전체를 다시 만든다. `--verify`는 테이블을 전체 계산과 비교한다. Iceberg를 쓰는
+  Spark에서 돈다([사용법](packages/libra/README.md#rebuild-only-what-changed)).
 - **SQL 모델을 검사한 뒤 테이블 교체 (1.8.0).** `libra publish`가 모델을 테이블 옆에 먼저 만들어 지금
   테이블과 비교하고, 통과할 때만 바꾼다. 행이나 컬럼이 사라졌는지, 값이 통째로 빈 컬럼이 있는지, 키가 겹치는지
   본다. Iceberg를 쓰는 Spark와 DuckDB에서 돈다([사용법](packages/libra/README.md#publish-a-model-only-if-its-result-passes)).
@@ -246,7 +250,7 @@ push 때 같은 댓글을 고친다.
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.8.0
+- uses: Meerkatia/de-arsenal@v1.9.0
   with:
     sql: models/orders.sql
     key: o_orderkey

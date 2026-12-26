@@ -1,3 +1,30 @@
+# v1.9.0 마이너 릴리스 절차
+
+`libra publish`에 증분 모델이 생겼다. `models.yaml`에 `incremental` 블록을 적으면 새로 들어온 행이 걸친 시간 구간만
+다시 만들어 검사한 뒤 합치고, `--verify`로 전체 계산과 비교한다(#167, Iceberg를 쓰는 Spark). `hasta status
+--fail-on-alert`가 경보를 종료 코드로 알리고, `arsenal status`가 밀린 메시지를 보며, `dlq_retention_days`가 격리한
+메시지의 보관 기간을 정한다(#166). 내역은 [CHANGELOG](../CHANGELOG.md).
+
+**minor인 이유**: Libra와 Hasta에 새 옵션과 스펙 항목이 더해지고 기존 스펙은 그대로 돈다. 교차 핀을 `>=1.9,<1.10`으로
+옮긴다. 신규 PyPI 프로젝트 없음. Action의 libra 기본 범위(`>=1.1.0,<2`)는 그대로 둔다.
+
+**올린 뒤 달라 보일 수 있는 것**: `arsenal status`가 Kafka 브로커에 접속하고, 밀린 스트림이 있으면 1로 끝난다
+(`--offline`이면 전과 같다). 새 DLQ 파일은 쓴 사용자만 읽을 수 있다(`0600`).
+
+**Claude 플러그인 폴더는 그대로 둔다**: `plugins/de-arsenal/`과 생성본 `skills/de-arsenal/`은 디렉터리 잠금 대상이라
+이번에도 바꾸지 않는다.
+
+1. 이 PR CI green → `main` 머지
+2. `main`에서 검증: 아래 1.0.0 절차의 2번과 같다. 기대값은 "16 packages at v1.9.0", 산출물 32개.
+3. 태그 `v1.9.0` 게시: GitHub 웹 Releases → Draft a new release → 태그 `v1.9.0` 새로 만들기, target `main`
+   → Generate release notes → Publish
+4. 게시 확인: 16개 패키지의 `https://pypi.org/pypi/<name>/1.9.0/json`이 모두 `200`.
+5. 수동 점검 (PyPI에서 설치한 1.9.0으로)
+   - [ ] `libra publish --help`에 `--full`과 `--verify`가 있다.
+   - [ ] `hasta status --help`에 `--fail-on-alert`가 있다.
+
+---
+
 # v1.8.0 마이너 릴리스 절차
 
 `libra publish`가 SQL 모델을 테이블 옆에 먼저 만들어 지금 테이블과 비교하고, 통과할 때만 테이블을 바꾼다(#163,

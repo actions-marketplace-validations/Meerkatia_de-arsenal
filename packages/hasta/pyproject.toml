@@ -1,16 +1,16 @@
 [project]
 name = "de-hasta"
-version = "1.8.0"
+version = "1.9.0"
 description = "Hasta — leased REST and Postgres outbox microbatch streaming"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "arsenal-core>=1.8,<1.9",
-    "pugio>=1.8,<1.9",
-    "de-scutum>=1.8,<1.9",
-    "de-scorpio>=1.8,<1.9",
+    "arsenal-core>=1.9,<1.10",
+    "pugio>=1.9,<1.10",
+    "de-scutum>=1.9,<1.10",
+    "de-scorpio>=1.9,<1.10",
     "httpx>=0.27",
     "pyarrow>=17",
     "pydantic>=2.7",
@@ -30,7 +30,7 @@ classifiers = [
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.1"]
 kafka = ["confluent-kafka>=2.4"]
-iceberg = ["pugio[iceberg]>=1.8,<1.9"]
+iceberg = ["pugio[iceberg]>=1.9,<1.10"]
 
 [project.scripts]
 hasta = "hasta.cli:app"

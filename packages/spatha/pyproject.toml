@@ -1,12 +1,12 @@
 [project]
 name = "spatha"
-version = "1.8.0"
+version = "1.9.0"
 description = "Spatha — deterministic dependency DAG planning"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["de-scutum>=1.8,<1.9", "pydantic>=2.7"]
+dependencies = ["de-scutum>=1.9,<1.10", "pydantic>=2.7"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",

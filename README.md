@@ -109,6 +109,11 @@ The agent writes the specs, runs them and reports in row counts. Other agents:
   broker, 20,000 orders went through eight crashes between the write and the checkpoint while a
   producer kept writing, and each arrived exactly once (`pip install "de-hasta[kafka]"`,
   [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **Models that rebuild only what changed (1.9.0).** Name a model's Iceberg source and time window,
+  and `libra publish` rebuilds only the windows that new rows fall in, late rows included, then
+  checks and merges them. When it cannot be sure which rows are new it rebuilds everything and
+  says why; `--verify` compares the table with a full build. Spark with Iceberg
+  ([how](packages/libra/README.md#rebuild-only-what-changed)).
 - **SQL models checked before they replace a table (1.8.0).** `libra publish` builds a model beside
   its table, compares the two and replaces the table only if the result passes: no lost rows or
   columns, no column gone empty, no duplicate keys. Runs on Spark with Iceberg and on DuckDB
@@ -259,7 +264,7 @@ every PR that changes a SQL file, and updates the comment on later pushes:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.8.0
+- uses: Meerkatia/de-arsenal@v1.9.0
   with:
     sql: models/orders.sql
     key: o_orderkey
