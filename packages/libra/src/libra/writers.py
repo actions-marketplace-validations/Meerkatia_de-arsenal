@@ -136,6 +136,9 @@ class SparkWriter:
             raise wrap_error(e) from e
         return [None if row[0] is None else int(row[0]) for row in found]
 
+    def sibling(self) -> SparkWriter:
+        return SparkWriter(None, self._spark)
+
     def hold(self, name: str, sql: str) -> None:
         self._held.append(name)
         self.execute(f"CACHE TABLE {name} OPTIONS ('storageLevel' 'MEMORY_AND_DISK') AS {sql}")

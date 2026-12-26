@@ -105,9 +105,11 @@ Four models group a raw table by 5 or 10 minutes (`bike_station_5m`, `parking_fr
 `commerce_area_10m`, `commerce_type_10m`). [models.yaml](../examples/streaming-lab/models.yaml)
 marks them `incremental`, so `./lab.sh transform` rebuilds only the buckets that rows loaded
 since the last run fall in, late rows included. The other three keep only the latest state and
-are rebuilt in full. How it works and when it falls back to a full rebuild:
+are rebuilt in full when their source changed. How it works and when it falls back to a full rebuild:
 [Libra](../packages/libra/README.md#rebuild-only-what-changed).
 
+- A model whose source has no new rows is left alone, such as the two daily ones on most runs.
+  Models that do not read each other are published two at a time (`jobs` in models.yaml).
 - `./lab.sh transform --full` rebuilds everything. The first run after an upgrade does so by
   itself, and gives the four tables a partition a day.
 - `./lab.sh transform --verify` compares the incremental tables with a full build and changes

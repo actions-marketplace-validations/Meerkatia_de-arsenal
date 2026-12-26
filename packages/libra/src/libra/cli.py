@@ -192,7 +192,7 @@ def publish(
     ] = False,
     full: Annotated[
         bool,
-        typer.Option("--full", help="Rebuild incremental models from their whole source."),
+        typer.Option("--full", help="Rebuild every model, all of it."),
     ] = False,
     verify: Annotated[
         bool,
@@ -201,6 +201,10 @@ def publish(
             help="Publish nothing; compare incremental models with a full build.",
         ),
     ] = False,
+    jobs: Annotated[
+        int | None,
+        typer.Option("--jobs", min=1, max=16, help="Models to publish at once (Spark only)."),
+    ] = None,
     output: Annotated[
         PublishFormat, typer.Option("--format", help="Report format.")
     ] = PublishFormat.text,
@@ -224,6 +228,7 @@ def publish(
             check_only=check_only,
             full=full,
             verify=verify,
+            jobs=jobs,
         )
     except ArsenalError as e:
         typer.echo(f"libra: {e}", err=True)

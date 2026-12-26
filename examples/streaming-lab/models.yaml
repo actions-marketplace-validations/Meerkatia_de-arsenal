@@ -9,6 +9,7 @@ state_dir: ${LAB_STATE_DIR}
 engine:
   type: spark
   remote: ${LAB_SPARK_REMOTE}
+jobs: 2  # models that do not read each other are published two at a time
 models:
   - sql: sql/bike_station_5m.sql
     key: [station_id, bucket_ms]

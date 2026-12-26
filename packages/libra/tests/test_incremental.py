@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import random
-import re
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+from _snapshots import SnapshotDuckDB
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
@@ -17,7 +17,7 @@ from arsenal_core.errors import FatalError
 from libra.cli import app
 from libra.incremental import MAX_RANGES, Range, Snapshot, join_windows, operations_since
 from libra.publish import ModelSpec, load_spec, parse_model, publish
-from libra.writers import DuckDBWriter, SparkWriter
+from libra.writers import SparkWriter
 
 MIN = 60_000
 T0 = 1_800_000_000_000  # the start of a 5-minute window
@@ -31,63 +31,6 @@ FROM raw  -- appended by the stream
 GROUP BY station, CAST(floor(at_ms / 300000) AS BIGINT) * 300000
 """
 INCREMENTAL = {"source": "raw", "time": "at_ms", "window": "5m", "bucket": "bucket_ms"}
-
-
-class SnapshotDuckDB(DuckDBWriter):
-    """DuckDB with the parts of Iceberg that incremental models use: a snapshot is a copy."""
-
-    def __init__(self, path: str) -> None:
-        super().__init__(path)
-        self.ran: list[str] = []
-        super().rows("CREATE SEQUENCE IF NOT EXISTS ids START 100")
-        super().rows("CREATE TABLE IF NOT EXISTS log (t TEXT, id BIGINT, parent BIGINT, op TEXT)")
-
-    def commit(self, table: str, op: str) -> None:
-        [(new,)] = super().rows("SELECT nextval('ids')")
-        parent = self.snapshot(table)
-        super().rows(f"INSERT INTO log VALUES ('{table}', {new}, {parent or 'NULL'}, '{op}')")
-        super().rows(f"CREATE TABLE {table}__at_{new} AS SELECT * FROM {table}")
-
-    def _translate(self, sql: str) -> str:
-        sql = sql.replace("`", '"').replace(" USING iceberg", "")
-        return re.sub(r"(\w+) VERSION AS OF (\d+)", r"\1__at_\2", sql)
-
-    def rows(self, sql: str) -> list[tuple[Any, ...]]:
-        self.ran.append(sql)
-        found = super().rows(self._translate(sql))
-        if made := re.match(r"CREATE OR REPLACE TABLE (\w+) USING", sql):
-            self.commit(made[1], "overwrite")
-        elif merged := re.match(r"MERGE INTO (\w+)", sql):
-            self.commit(merged[1], "overwrite")
-        return found
-
-    def columns(self, sql: str) -> Any:
-        return super().columns(self._translate(sql))
-
-    def exists(self, table: str) -> bool:
-        return super().exists(self._translate(table))
-
-    def snapshot(self, table: str) -> str | None:
-        found = super().rows(f"SELECT max(id) FROM log WHERE t = '{table}'")
-        return None if found[0][0] is None else str(found[0][0])
-
-    def snapshots(self, table: str) -> list[Snapshot]:
-        found = super().rows(f"SELECT id, parent, op FROM log WHERE t = '{table}'")
-        return [Snapshot(str(i), None if p is None else str(p), op) for i, p, op in found]
-
-    def appended_windows(
-        self, table: str, start: str, end: str, time: str, width: int
-    ) -> list[int | None]:
-        window = f"CAST(floor({time} / {width}) AS BIGINT) * {width}"
-        new = f"SELECT * FROM {table}__at_{end} EXCEPT ALL SELECT * FROM {table}__at_{start}"
-        return [r[0] for r in super().rows(f"SELECT DISTINCT {window} FROM ({new})")]
-
-    def hold(self, name: str, sql: str) -> None:
-        super().rows(self._translate(f"CREATE OR REPLACE TEMP TABLE {name} AS {sql}"))
-
-    def release(self) -> None:
-        for name in ("libra_held_before", "libra_held_after"):
-            super().rows(f"DROP TABLE IF EXISTS {name}")
 
 
 class Lab:

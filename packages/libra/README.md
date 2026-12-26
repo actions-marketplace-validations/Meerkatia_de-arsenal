@@ -166,8 +166,9 @@ Iceberg snapshot before and after, so a published table can be put back with
 What it does not do:
 
 - It writes the result twice, once to the audit table and once to the table.
-- Without an `incremental` block it rebuilds the whole table each time. Incremental models need
-  Spark and Iceberg; DuckDB keeps no snapshots to tell which rows are new.
+- Without an `incremental` block it rebuilds the whole table whenever a source has changed.
+  Incremental models and skipping need Spark and Iceberg; DuckDB keeps no snapshots to tell
+  what is new, so there every model is rebuilt each time.
 - A source that stops sending rows is not noticed: the table is then the same as before.
 - With Iceberg it checks that nobody else wrote the table during the check, just before it
   publishes. A write in the moment between is overwritten, as with the plain statement.
@@ -175,6 +176,50 @@ What it does not do:
 - Databricks and Snowflake are not supported as publish engines yet.
 - `[spark]` installs `pyspark-client`. It is the same Python module as the full `pyspark`, so
   keep the two in separate environments.
+
+### Skip what did not change, and publish side by side
+
+On Spark with Iceberg a model is `UNCHANGED`, and nothing is built, when every table it reads has
+the same rows and columns as at its last publication, and neither its SQL file, its checks nor its
+table changed since. Compaction does not count as a change. Whenever that cannot be told, the
+model is built: it reads a view, files, or a table without snapshots, or it uses `now()`, `rand()`
+or another function that answers differently each time. `--full` builds everything. A user-defined
+function that changes its answer, or that reads tables itself, is not noticed; give such a model
+`skip_unchanged: false`.
+
+`jobs: 2` at the top of the file, or `--jobs 2`, publishes up to two models at the same time
+(Spark only, 1 by default). Two models that touch the same table keep the order they are listed
+in, and a model that reads a view waits for all the ones before it, since the view may read their
+tables. Models that read a blocked one are still skipped.
+
+Measured on the streaming lab's seven models with 1.3 million source rows, on a Spark with 2 CPUs
+and 3 GB, and 120 ms added to each request to storage to act like a remote one:
+
+| | time | peak memory of Spark |
+|---|---|---|
+| nothing new | 8 s | |
+| new rows for five models, `--jobs 1` | 110 s | 1.4 GB |
+| the same, `--jobs 2` | 75 s | 1.5 GB |
+| the same, `--jobs 3` | 62 s | 1.7 GB |
+| the same, `--jobs 4` | 69 s | 1.7 GB |
+| `--full`, `--jobs 3` | 109 s | 1.8 GB |
+
+The same seven models against tables on Cloudflare R2, each timed once, on a server that was also
+loading its streams:
+
+| | time |
+|---|---|
+| first run, all seven built, `--jobs 1` | 259 s |
+| new rows for three models, `--jobs 1` | 107 s |
+| new rows for the same three, `--jobs 2` | 77 s |
+| nothing new, `--jobs 2` | 14 s |
+
+Most of a small model's time is waiting for storage, which is why more jobs than CPUs still help
+a little. Full rebuilds of large tables need the memory of all that run together, so start with 2.
+
+A Spark server that stays up also keeps a history of the queries it ran, 1,000 by default, even
+with its web page off. Each publication adds dozens, so its memory use climbs until the history is
+full. `spark.sql.ui.retainedExecutions 20` keeps it short.
 
 ### Rebuild only what changed
 
@@ -250,7 +295,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the base branch's version of the SQL file
-      - uses: Meerkatia/de-arsenal@v1.9.0
+      - uses: Meerkatia/de-arsenal@v1.10.0
         with:
           sql: models/orders.sql # compared with origin/<base branch>
           key: o_orderkey

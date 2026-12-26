@@ -1,3 +1,27 @@
+# v1.10.0 마이너 릴리스 절차
+
+`libra publish`가 지난번 게시 뒤로 읽는 테이블이 그대로인 모델을 건너뛰고(`UNCHANGED`), `--jobs N`으로 같은 테이블을
+쓰지 않는 모델을 동시에 게시한다(#169, Iceberg를 쓰는 Spark). 내역은 [CHANGELOG](../CHANGELOG.md).
+
+**minor인 이유**: Libra에 새 옵션과 스펙 항목이 더해지고 기존 스펙은 그대로 돈다. 교차 핀을 `>=1.10,<1.11`로 옮긴다.
+신규 PyPI 프로젝트 없음. Action의 libra 기본 범위(`>=1.1.0,<2`)는 그대로 둔다.
+
+**올린 뒤 달라 보일 수 있는 것**: 증분이 아닌 모델도 원본이 그대로면 `UNCHANGED`로 나오고 테이블을 다시 쓰지 않는다.
+매번 만들려면 `--full`을 주거나 모델에 `skip_unchanged: false`를 적는다. 동시에 게시하는 것은 켜야만 동작한다(기본 1).
+
+**Claude 플러그인 폴더는 그대로 둔다**: `plugins/de-arsenal/`과 생성본 `skills/de-arsenal/`은 디렉터리 잠금 대상이라
+이번에도 바꾸지 않는다.
+
+1. 이 PR CI green → `main` 머지
+2. `main`에서 검증: 아래 1.0.0 절차의 2번과 같다. 기대값은 "16 packages at v1.10.0", 산출물 32개.
+3. 태그 `v1.10.0` 게시: GitHub 웹 Releases → Draft a new release → 태그 `v1.10.0` 새로 만들기, target `main`
+   → Generate release notes → Publish
+4. 게시 확인: 16개 패키지의 `https://pypi.org/pypi/<name>/1.10.0/json`이 모두 `200`.
+5. 수동 점검 (PyPI에서 설치한 1.10.0으로)
+   - [ ] `libra publish --help`에 `--jobs`가 있다.
+
+---
+
 # v1.9.0 마이너 릴리스 절차
 
 `libra publish`에 증분 모델이 생겼다. `models.yaml`에 `incremental` 블록을 적으면 새로 들어온 행이 걸친 시간 구간만

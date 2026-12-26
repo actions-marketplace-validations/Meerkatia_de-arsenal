@@ -1,6 +1,6 @@
 [project]
 name = "de-scorpio"
-version = "1.9.0"
+version = "1.10.0"
 description = "Scorpio — freshness checks and stream and run health rules"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlglot import exp
 
 from arsenal_core.errors import FatalError
+from libra.engines import Column
 
 _UNIT_MS = {"s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
 # How many windows before the newest new one are looked at beside it.
@@ -68,7 +69,15 @@ class Snapshot:
 class SnapshotWriter(Protocol):
     """What an engine must offer beyond ``Writer`` for incremental models."""
 
+    def snapshot(self, table: str) -> str | None: ...
+
     def snapshots(self, table: str) -> list[Snapshot]: ...
+
+    def columns(self, sql: str) -> list[Column]: ...
+
+    def sibling(self) -> Any:
+        """Another writer of the same session, for one thread. What it holds is its own."""
+        ...
 
     def appended_windows(
         self, table: str, start: str, end: str, time: str, width: int
@@ -195,10 +204,18 @@ _ALLOWED_CLAUSES = frozenset(
 )
 # Give another answer on another day, so old windows would not match a full rebuild.
 _UNSTABLE = (exp.Rand, exp.Randn)
-_UNSTABLE_NAMES = frozenset({"random", "shuffle", "uniform", "randstr"})
+_UNSTABLE_NAMES = frozenset(
+    {"random", "shuffle", "uniform", "randstr", "reflect", "java_method", "try_reflect"}
+)
+# Written without parentheses these look like columns.
+_UNSTABLE_WORDS = frozenset({"localtimestamp", "current_user", "session_user", "current_catalog"})
 
 
-def _is_unstable(node: _Node) -> bool:
+def is_unstable(node: _Node) -> bool:
+    """Whether a part of a query can answer differently on the same rows."""
+
+    if isinstance(node, exp.Column) and not node.table and node.name.lower() in _UNSTABLE_WORDS:
+        return True
     if isinstance(node, _UNSTABLE):
         return True
     if not isinstance(node, exp.Func) or isinstance(node.parent, exp.Window):
@@ -211,7 +228,7 @@ def _is_unstable(node: _Node) -> bool:
 
 def _check_shape(spec: IncrementalSpec, query: exp.Query) -> tuple[exp.Table, bool]:
     for node in query.walk():
-        if _is_unstable(node):
+        if is_unstable(node):
             raise _Refused(f"{node.sql(dialect='spark')} changes from run to run")
         if isinstance(node, exp.Column) and node.args.get("db") is not None:
             raise _Refused(f"write {node.sql(dialect='spark')} without the table's full name")
@@ -475,10 +492,6 @@ def make_plan(
 # -- Checking and merging the rebuilt windows ----------------------------------------------
 
 
-HELD_BEFORE = "libra_held_before"
-HELD_AFTER = "libra_held_after"
-
-
 @dataclass(frozen=True)
 class Slice:
     """The rebuilt windows with a few before them, as they are and as they would become.
@@ -509,10 +522,13 @@ def slice_views(
         after = f"{after} UNION ALL SELECT * FROM {table} WHERE {near}"
     # The comparison runs several queries. On object storage each one pays again for opening
     # the same few files, which took longer than building the windows.
-    writer.hold(HELD_BEFORE, before)
-    writer.hold(HELD_AFTER, after)
-    [(context,)] = writer.rows(f"SELECT count(*) FROM {HELD_BEFORE} WHERE {near}")
-    return Slice(f"SELECT * FROM {HELD_BEFORE}", f"SELECT * FROM {HELD_AFTER}", int(context))
+    # Models published at the same time share a session, so each needs names of its own.
+    mark = hashlib.sha256(audit.encode()).hexdigest()[:12]
+    held_before, held_after = f"libra_held_before_{mark}", f"libra_held_after_{mark}"
+    writer.hold(held_before, before)
+    writer.hold(held_after, after)
+    [(context,)] = writer.rows(f"SELECT count(*) FROM {held_before} WHERE {near}")
+    return Slice(f"SELECT * FROM {held_before}", f"SELECT * FROM {held_after}", int(context))
 
 
 def check_source(columns: Sequence[tuple[str, str]], source: Source) -> None:

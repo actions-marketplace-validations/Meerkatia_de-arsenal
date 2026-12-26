@@ -65,8 +65,9 @@ cd examples/streaming-lab
 
 ## 새로 바뀐 구간만 다시 만듭니다
 
-원천 테이블을 5분이나 10분으로 묶는 모델 4개(`bike_station_5m`, `parking_free_5m`, `commerce_area_10m`, `commerce_type_10m`)는 [models.yaml](../examples/streaming-lab/models.yaml)에 `incremental`로 표시했습니다. `./lab.sh transform`은 지난 실행 뒤에 들어온 행이 걸친 구간만 다시 만들고, 늦게 도착한 행의 옛 구간도 함께 고칩니다. 나머지 3개는 최신 상태만 담아서 전체를 다시 만듭니다. 동작 방식과 전체를 다시 만드는 경우는 [Libra 문서](../packages/libra/README.md#rebuild-only-what-changed)에 있습니다.
+원천 테이블을 5분이나 10분으로 묶는 모델 4개(`bike_station_5m`, `parking_free_5m`, `commerce_area_10m`, `commerce_type_10m`)는 [models.yaml](../examples/streaming-lab/models.yaml)에 `incremental`로 표시했습니다. `./lab.sh transform`은 지난 실행 뒤에 들어온 행이 걸친 구간만 다시 만들고, 늦게 도착한 행의 옛 구간도 함께 고칩니다. 나머지 3개는 최신 상태만 담아서 원천이 바뀌었을 때 전체를 다시 만듭니다. 동작 방식과 전체를 다시 만드는 경우는 [Libra 문서](../packages/libra/README.md#rebuild-only-what-changed)에 있습니다.
 
+- 원천에 새 행이 없는 모델은 건너뜁니다. 하루 한 번 바뀌는 문화행사와 물가가 대부분 그렇습니다. 서로 읽지 않는 모델은 두 개씩 동시에 게시합니다(models.yaml의 `jobs`).
 - `./lab.sh transform --full`은 전체를 다시 만듭니다. 업그레이드한 뒤 첫 실행은 저절로 전체를 만들고, 네 테이블을 하루 단위 파티션으로 나눕니다.
 - `./lab.sh transform --verify`는 테이블을 바꾸지 않고 전체 계산 결과와 비교합니다. `./lab.sh check`에도 들어 있습니다. 실제 피드에서는 하루 한 번 돌리세요.
 

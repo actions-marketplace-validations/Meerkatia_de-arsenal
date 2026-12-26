@@ -109,6 +109,11 @@ The agent writes the specs, runs them and reports in row counts. Other agents:
   broker, 20,000 orders went through eight crashes between the write and the checkpoint while a
   producer kept writing, and each arrived exactly once (`pip install "de-hasta[kafka]"`,
   [Hasta README](packages/hasta/README.md#kafka-and-redpanda)).
+- **Publishing that skips what did not change (1.10.0).** `libra publish` leaves a model alone when
+  every table it reads is as it was at its last publication, and `--jobs 2` publishes models that
+  share no table at the same time. On Cloudflare R2, seven models with nothing new took 14 seconds
+  instead of the 4 minutes of the first run. Spark with Iceberg
+  ([how](packages/libra/README.md#skip-what-did-not-change-and-publish-side-by-side)).
 - **Models that rebuild only what changed (1.9.0).** Name a model's Iceberg source and time window,
   and `libra publish` rebuilds only the windows that new rows fall in, late rows included, then
   checks and merges them. When it cannot be sure which rows are new it rebuilds everything and
@@ -264,7 +269,7 @@ every PR that changes a SQL file, and updates the comment on later pushes:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: Meerkatia/de-arsenal@v1.9.0
+- uses: Meerkatia/de-arsenal@v1.10.0
   with:
     sql: models/orders.sql
     key: o_orderkey

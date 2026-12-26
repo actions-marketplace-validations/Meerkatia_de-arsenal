@@ -17,16 +17,18 @@ that adds or drops a column would change ``x`` before any check, and a branch wr
 goes to ``x`` when the table lacks the ``write.wap.enabled`` property.
 
 A model with an ``incremental`` block rebuilds only the time windows that new source rows fall
-in, checks those, and merges them into ``x`` (see :mod:`libra.incremental`).
+in, checks those, and merges them into ``x`` (see :mod:`libra.incremental`). Any other model is
+left alone when nothing it reads has changed (see :mod:`libra.inputs`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -58,7 +60,18 @@ from libra.incremental import (
     open_source,
     slice_views,
 )
+from libra.inputs import (
+    Built,
+    Inputs,
+    Seen,
+    find_inputs,
+    linked,
+    look,
+    same_table,
+    would_repeat,
+)
 from libra.report import Condition, failed, parse_conditions, to_text
+from libra.schedule import run_all
 from libra.sources import JINJA_MARKERS, read_file
 from libra.writers import DuckDBWriter, SparkWriter, Writer
 
@@ -108,6 +121,8 @@ class ModelSpec(_Frozen):
     accept: list[str] = Field(default_factory=list)
     contract: str | None = None
     incremental: IncrementalSpec | None = None
+    # False for a model whose result changes on its own, e.g. through a user-defined function.
+    skip_unchanged: bool = True
 
     @model_validator(mode="after")
     def _windows_are_merged_by_key(self) -> ModelSpec:
@@ -123,6 +138,8 @@ class PublishSpec(_Frozen):
     engine: Annotated[SparkSpec | DuckDBSpec, Field(discriminator="type")]
     models: list[ModelSpec] = Field(min_length=1)
     state_dir: str = ".arsenal"
+    # Models that do not depend on each other may be published at the same time.
+    jobs: int = Field(default=1, ge=1, le=16)
 
     @model_validator(mode="after")
     def _incremental_needs_snapshots(self) -> PublishSpec:
@@ -142,13 +159,17 @@ class Model:
     before_name: str
     options: str
     body: str
-    reads: frozenset[str]
+    inputs: Inputs
     contract: Contract | None
     source: Source | None = None
 
     @property
     def name(self) -> str:
         return _plain_name(self.table)
+
+    @property
+    def reads(self) -> list[str]:
+        return list(self.inputs.tables)
 
     def build_audit(self, plan: Plan | None = None) -> str:
         body = self.body
@@ -160,10 +181,13 @@ class Model:
         return f"{self.before_name}{self.table}{self.options}SELECT * FROM {self.audit}"
 
     def fingerprint(self) -> str | None:
-        if self.source is None:
-            return None
         statement = f"{self.before_name}{self.table}{self.options}{self.body}"
-        return fingerprint(statement, self.source.spec, self.spec.key)
+        if self.source is not None:
+            return fingerprint(statement, self.source.spec, self.spec.key)
+        # The checks count too: a rule that was added must be tried on the same rows.
+        checks = [self.spec.model_dump(), self.contract.model_dump() if self.contract else None]
+        body = json.dumps([statement, checks], ensure_ascii=False, default=str)
+        return hashlib.sha256(body.encode()).hexdigest()
 
     def conditions(self) -> list[Condition]:
         """Defaults, with the model's `block_on` in place of the ones on the same metric."""
@@ -195,6 +219,9 @@ class Outcome:
     stretches: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
     source_snapshot: str | None = None
     fingerprint: str | None = None
+    # Of any other model: the version of each table it read, and a digest of their columns.
+    inputs: dict[str, str] = field(default_factory=dict[str, str])
+    input_columns: str | None = None
     # Rows of the windows just before, on both sides of the report for comparison.
     context_rows: int = 0
     report: Report | None = None
@@ -226,10 +253,6 @@ def open_writer(spec: PublishSpec) -> Writer:
 
 def _plain_name(table: str) -> str:
     return table.replace("`", "").replace('"', "").lower()
-
-
-def _table_name(table: exp.Table) -> str:
-    return ".".join(part.name for part in table.parts).lower()
 
 
 def parse_model(spec: ModelSpec, folder: Path, dialect: str) -> Model:
@@ -271,7 +294,7 @@ def parse_model(spec: ModelSpec, folder: Path, dialect: str) -> Model:
         before_name=text[tokens[0].start : tokens[first].start],
         options=text[tokens[last].end + 1 : tokens[body].start],
         body=text[tokens[body].start : tokens[-1].end + 1],
-        reads=frozenset(_table_name(t) for t in query.find_all(exp.Table)),
+        inputs=find_inputs(query, dialect),
         contract=load_contract(folder / spec.contract) if spec.contract else None,
         source=source,
     )
@@ -405,6 +428,30 @@ def _plan(
     return plan
 
 
+def _nothing_new(
+    writer: Writer, model: Model, outcome: Outcome, last: Built | None, full: bool
+) -> bool:
+    """Look at the inputs before the build, so that rows arriving during it count as new."""
+
+    if not isinstance(writer, SnapshotWriter) or not model.spec.skip_unchanged:
+        return False
+    seen = look(writer, model.inputs)
+    if seen is None:
+        return False
+    outcome.inputs, outcome.input_columns = seen.snapshots, seen.columns
+    if full or outcome.first_build:
+        return False
+    return would_repeat(
+        writer,
+        model.inputs,
+        last,
+        table=model.table,
+        fingerprint=outcome.fingerprint,
+        seen=seen,
+        table_now=outcome.before_snapshot,
+    )
+
+
 def _describe(outcome: Outcome, plan: Plan) -> None:
     outcome.mode = "full" if plan.ranges is None else "incremental"
     outcome.why_full = plan.why_full
@@ -446,7 +493,7 @@ def publish_model(
     model: Model,
     accept: Sequence[str],
     check_only: bool,
-    last: Published | None = None,
+    last: Published | Built | None = None,
     full: bool = False,
 ) -> Outcome:
     outcome = Outcome(model.label, model.name, "failed", fingerprint=model.fingerprint())
@@ -457,12 +504,17 @@ def publish_model(
         if not outcome.first_build:
             outcome.before_snapshot = writer.snapshot(model.table)
         if model.source is not None:
-            plan = _plan(writer, model, model.source, outcome, last, full)
+            published = last if isinstance(last, Published) else None
+            plan = _plan(writer, model, model.source, outcome, published, full)
             _describe(outcome, plan)
             if plan.ranges == ():
                 outcome.after_snapshot = outcome.before_snapshot
                 outcome.status = "unchanged"
                 return outcome
+        elif _nothing_new(writer, model, outcome, last if isinstance(last, Built) else None, full):
+            outcome.after_snapshot = outcome.before_snapshot
+            outcome.status = "unchanged"
+            return outcome
         part = _build(writer, model, outcome, plan)
         reasons = _check(writer, model, outcome, part)
         _release(writer)  # before the MERGE, or Spark would refresh what is held after it
@@ -535,13 +587,19 @@ def publish(
     check_only: bool = False,
     full: bool = False,
     verify: bool = False,
+    jobs: int | None = None,
     writer: Writer | None = None,
 ) -> list[Outcome]:
     """Run the models in the order they are listed. Every file is parsed before any runs.
 
-    ``full`` rebuilds incremental models from the whole source. ``verify`` publishes nothing
-    and compares incremental models with a full build.
+    ``full`` rebuilds every model from its whole source. ``verify`` publishes nothing
+    and compares incremental models with a full build. With ``jobs`` above one, models that
+    share no table run at the same time.
     """
+
+    jobs = spec.jobs if jobs is None else jobs
+    if jobs > 1 and spec.engine.type != "spark":
+        raise FatalError("only engine.type: spark can publish several models at once; use jobs: 1")
 
     dialect = "duckdb" if spec.engine.type == "duckdb" else SparkWriter.dialect
     models = _select([parse_model(m, folder, dialect) for m in spec.models], only)
@@ -556,28 +614,65 @@ def publish(
             f"accept names {', '.join(unknown)}, which nothing here blocks on; "
             f"choose from {', '.join(sorted(known))}"
         )
-    outcomes: list[Outcome] = []
+    outcomes: dict[int, Outcome] = {}
     stuck: set[str] = set()
     with _exclusive(spec), _ledger(spec) as ledger:
         engine = writer or open_writer(spec)
+
+        def start(index: int) -> Callable[[], Outcome]:
+            model = models[index]
+            upstream = sorted(s for s in stuck if any(same_table(s, r) for r in model.reads))
+            if upstream and not verify:
+                reason = f"reads {', '.join(upstream)}, which was not published"
+                skipped = Outcome(model.label, model.name, "skipped", [reason])
+                return lambda: skipped
+            last = _last_published(ledger, model)
+            own = engine.sibling() if jobs > 1 and isinstance(engine, SnapshotWriter) else engine
+            if verify:
+                published = last if isinstance(last, Published) else None
+                return lambda: verify_model(own, model, published)
+            return lambda: publish_model(own, model, accept, check_only, last, full)
+
+        def done(index: int, outcome: Outcome) -> None:
+            if outcome.status not in _USABLE:
+                stuck.add(models[index].name)
+            outcomes[index] = outcome
+            _record(ledger, outcome)
+
         try:
-            for model in models:
-                upstream = sorted(model.reads & stuck)
-                last = _last_published(ledger, model.name) if model.source else None
-                if verify:
-                    outcome = verify_model(engine, model, last)
-                elif upstream:
-                    reason = f"reads {', '.join(upstream)}, which was not published"
-                    outcome = Outcome(model.label, model.name, "skipped", [reason])
-                else:
-                    outcome = publish_model(engine, model, accept, check_only, last, full)
-                if outcome.status not in _USABLE:
-                    stuck.add(model.name)
-                outcomes.append(outcome)
-                _record(ledger, outcome)
+            needs = _order(engine, models) if jobs > 1 else [set[int]() for _ in models]
+            run_all(needs, jobs, start, done)
         finally:
             engine.close()
-    return outcomes
+    return [outcomes[index] for index in range(len(models))]
+
+
+def _order(engine: Writer, models: Sequence[Model]) -> list[set[int]]:
+    """For each model, the earlier ones it must wait for."""
+
+    written = [m.name for m in models]
+    versions: dict[str, str | None] = {}
+
+    def is_open(model: Model) -> bool:
+        """Whether it may read a listed model's table without naming it, through a view."""
+
+        if not model.inputs.complete:
+            return True
+        for name, table in model.inputs.tables.items():
+            if any(same_table(name, w) for w in written):
+                continue
+            if name not in versions:
+                versions[name] = engine.snapshot(table)
+            if versions[name] is None:
+                return True
+        return False
+
+    opened = [is_open(m) for m in models]
+    ends = [(m.name, m.reads) for m in models]
+    return [
+        {j for j in range(i) if opened[i] or opened[j] or linked(ends[j], ends[i])}
+        for i in range(len(models))
+    ]
 
 
 def _select(models: list[Model], only: Sequence[str]) -> list[Model]:
@@ -626,17 +721,23 @@ def _ledger(spec: PublishSpec) -> Generator[sqlite3.Connection, None, None]:
         db.close()
 
 
-def _last_published(db: sqlite3.Connection, table: str) -> Published | None:
+def _last_published(db: sqlite3.Connection, model: Model) -> Published | Built | None:
     """What the table's content was built from, if its last publication recorded it."""
 
     row = db.execute(
         "SELECT detail FROM publications WHERE table_name = ? "
         "AND status IN ('published', 'unchanged') ORDER BY rowid DESC LIMIT 1",
-        (table,),
+        (model.name,),
     ).fetchone()
     detail: dict[str, Any] = json.loads(row[0]) if row else {}
-    found = [detail.get(k) for k in ("fingerprint", "source_snapshot", "after_snapshot")]
-    return Published(*map(str, found)) if all(found) else None
+    print_, after = detail.get("fingerprint"), detail.get("after_snapshot")
+    if not print_ or not after:
+        return None
+    if model.source is not None:
+        source = detail.get("source_snapshot")
+        return Published(print_, source, after) if source else None
+    columns = detail.get("input_columns")
+    return Built(print_, Seen(detail["inputs"], columns), after) if columns else None
 
 
 def _record(db: sqlite3.Connection, outcome: Outcome) -> None:
